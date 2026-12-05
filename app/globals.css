@@ -117,3 +117,55 @@ td.name { max-width: 300px; overflow: hidden; text-overflow: ellipsis; white-spa
 .login .brand { justify-content: center; }
 .login input { font: inherit; color: inherit; padding: 10px 12px; border: 1px solid var(--line); background: var(--bg); border-radius: 0; }
 .login input:focus { border-color: var(--ink); outline: none; }
+
+/* Actions */
+.wrap.narrow { max-width: 1040px; }
+.pagetitle { font-size: 28px; line-height: 1.1; }
+.np-grid { display: grid; grid-template-columns: minmax(0, 360px) minmax(0, 1fr); gap: 20px; align-items: start; }
+@media (max-width: 760px) { .np-grid { grid-template-columns: minmax(0, 1fr); } }
+.np-mock { width: 100%; height: auto; display: block; border: 1px solid var(--line); }
+.np-fields { display: grid; gap: 8px; align-content: start; }
+.np-fields input:not([type="checkbox"]), .np-fields textarea { font: inherit; color: inherit; padding: 9px 11px; border: 1px solid var(--line); background: var(--bg); border-radius: 0; width: 100%; resize: vertical; }
+.np-fields input[type="file"] { padding: 8px; }
+.np-fields input:focus, .np-fields textarea:focus { border-color: var(--ink); outline: none; }
+.np-fields .lbl { margin-top: 6px; display: flex; gap: 8px; align-items: center; justify-content: space-between; }
+.np-check { display: flex; gap: 8px; align-items: center; margin-top: 8px; font-size: 13px; }
+.btn:disabled { opacity: .55; cursor: progress; }
+.row > .btn, .row > .pill { align-self: center; flex-shrink: 0; }
+.np-fields select { font: inherit; color: inherit; padding: 9px 11px; border: 1px solid var(--line); background: var(--bg); border-radius: 0; width: 100%; }
+.ad-previews { display: grid; grid-template-columns: 1.15fr 1fr; gap: 10px; align-items: start; }
+.adset-list { display: grid; gap: 2px; max-height: 220px; overflow: auto; border: 1px solid var(--line); padding: 4px 10px; }
+.adset-list .np-check { margin-top: 4px; }
+
+/* Bulk new products */
+.np-drop { display: grid; gap: 6px; place-items: center; text-align: center; padding: 34px 16px; border: 1px dashed var(--line); cursor: pointer; }
+.np-drop b { font-size: 16px; }
+.np-drop span { max-width: 560px; opacity: .75; font-size: 13px; }
+.np-drop.on, .np-drop:hover, .np-drop:focus-visible { border-color: var(--ink); outline: none; }
+.np-batch { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
+.np-card { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 12px; border: 1px solid var(--line); padding: 10px; align-items: start; }
+.np-card.done { border-color: color-mix(in srgb, var(--ink) 45%, var(--line)); }
+.np-card.skipped { opacity: .5; }
+.np-thumb { aspect-ratio: 4 / 5; background: var(--bg); border: 1px solid var(--line); display: grid; place-items: center; overflow: hidden; font-size: 11px; opacity: .9; }
+.np-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.np-body { display: grid; gap: 6px; min-width: 0; }
+.np-body > input { font: inherit; font-weight: 600; color: inherit; padding: 6px 8px; border: 1px solid var(--line); background: var(--bg); border-radius: 0; width: 100%; }
+.np-body > input:focus { border-color: var(--ink); outline: none; }
+.np-body .pill { justify-self: start; }
+.np-body p { margin: 0; font-size: 12px; }
+.np-sub { font-size: 11px; opacity: .6; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.np-link { justify-self: start; background: none; border: 0; padding: 0; color: inherit; font: inherit; font-size: 12px; text-decoration: underline; cursor: pointer; }
+.np-actions { margin-top: 14px; flex-wrap: wrap; align-items: center; }
+
+/* Team Drive picker */
+.np-drive-bar { flex-wrap: wrap; align-items: center; margin-bottom: 10px; }
+.np-drive-bar input:not([type="checkbox"]) { font: inherit; color: inherit; padding: 8px 10px; border: 1px solid var(--line); background: var(--bg); border-radius: 0; flex: 1 1 220px; min-width: 0; }
+.np-drive-list { display: grid; max-height: 360px; overflow: auto; border: 1px solid var(--line); }
+.np-drive-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; gap: 10px; align-items: center; padding: 8px 10px; border-bottom: 1px solid var(--line); cursor: pointer; }
+.np-drive-row:last-child { border-bottom: 0; }
+.np-drive-row.queued { opacity: .55; cursor: default; }
+.np-drive-name { display: grid; min-width: 0; }
+.np-drive-name span { font-size: 11px; opacity: .6; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.np-body .np-tags { font: inherit; font-size: 12px; font-weight: 400; resize: vertical; line-height: 1.4; color: inherit; padding: 6px 8px; border: 1px solid var(--line); background: var(--bg); border-radius: 0; width: 100%; }
+.np-body .np-tags:focus { border-color: var(--ink); outline: none; }
+.np-lands { white-space: normal; }

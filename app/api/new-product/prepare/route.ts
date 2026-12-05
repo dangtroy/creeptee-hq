@@ -27,8 +27,7 @@ export async function POST(request: Request) {
 
     const warnings: string[] = [];
     if (trimmed.width < 2400) warnings.push(`The art is only ${trimmed.width}px wide once trimmed. Printify prints best from the 5000px "Final" master.`);
-    if (!process.env.ANTHROPIC_API_KEY) warnings.push("Copy wasn't drafted: add ANTHROPIC_API_KEY in Vercel to have it written for you.");
-    else if (!copy) warnings.push("The copywriter didn't answer, so the copy fields start blank.");
+    if (process.env.ANTHROPIC_API_KEY && !copy) warnings.push("The copywriter didn't answer, so the copy fields start blank.");
 
     const design = designKey(name);
     return Response.json({
@@ -42,6 +41,7 @@ export async function POST(request: Request) {
       mockupPreview: `data:image/jpeg;base64,${(await preview(mockup, 720)).toString("base64")}`,
       copy: copy || defaultCopy(name),
       aiCopy: Boolean(copy),
+      copywriter: Boolean(process.env.ANTHROPIC_API_KEY),
       clashes,
       warnings,
     });

@@ -18,8 +18,8 @@ export default function NewProductPage() {
         </nav>
       </header>
       <div className="ph">
-        <h1 className="pagetitle">New product</h1>
-        <span className="meta">Art in → Printify product + Shopify draft</span>
+        <h1 className="pagetitle">New products</h1>
+        <span className="meta">Drop a batch of art → Printify products + Shopify drafts</span>
       </div>
       <NewProductForm />
     </div>

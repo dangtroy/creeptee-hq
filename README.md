@@ -21,6 +21,16 @@ Private dashboard for CREEPTEE: Shopify sales, Meta and TikTok ad performance, a
 
 It refuses to create a second product with the same handle or design SKU unless you tick "Create anyway".
 
+### Team Drive (in New products)
+
+"Browse Final files" lists every PNG with "Final" in its name inside the shared **_Creeptee** Drive folder, newest first, and hides designs already in Shopify. Ticked files go into the same batch as dropped files. The design's caption doc ("legenda-...") is passed to the copywriter as context.
+
+**Drive bridge (one-time setup).** The app reads Drive through a small Google Apps Script web app that runs as you (`drive-bridge/Code.gs`). It only lists and reads files inside _Creeptee; it never changes Drive.
+1. script.google.com -> New project -> paste `drive-bridge/Code.gs`.
+2. Run `setup()`, allow access, and copy the `DRIVE_BRIDGE_SECRET=...` line from the execution log.
+3. Deploy -> New deployment -> Web app -> Execute as **Me**, Who has access **Anyone** -> copy the web app URL.
+4. Vercel -> Environment Variables: `DRIVE_BRIDGE_URL` and `DRIVE_BRIDGE_SECRET` (Production + Preview), then redeploy.
+
 ### Ads for a product (`/actions/new-ads`)
 
 Pick a product, review the 4:5 (feed) and 9:16 (Stories/Reels) images and the copy, tick ad sets (New Drop "Scenes" sets are pre-ticked), and it creates one **PAUSED** placement-optimized ad (`_PLC`) per ad set. Images are rebuilt from the product's saved print file when there is one, otherwise from the product image. If Meta refuses the placement setup, it falls back to a single 4:5 image ad and says so.
@@ -37,7 +47,8 @@ See `.env.example` for the full list. A platform with missing variables shows a 
 | Shopify | `SHOPIFY_STORE_DOMAIN` + either `SHOPIFY_ACCESS_TOKEN`, or `SHOPIFY_CLIENT_ID` and `SHOPIFY_CLIENT_SECRET` | Shopify admin → Settings → Apps → Develop apps (or the Dev Dashboard). Scopes: `read_orders`, `read_products`; for Actions also `write_products`, `write_files`, `read_files`, `write_inventory`, `read_inventory`, `read_locations`. |
 | Meta Ads | `META_ACCESS_TOKEN`, `META_AD_ACCOUNT_IDS`, optional `META_PAGE_ID` | Business Settings → Users → System users → Generate token with `ads_read` and `ads_management` (plus `business_management`, `pages_show_list`, `pages_read_engagement`), and assign the ad account and the CREEPTEE Page to that system user. |
 | Printify | `PRINTIFY_API_TOKEN` | Printify → Account → Connections → Generate token. |
-| Copywriter (optional) | `ANTHROPIC_API_KEY`, optional `ANTHROPIC_MODEL` | console.anthropic.com → API keys. Without it, New Product starts with blank copy. |
+| Drive (optional) | `DRIVE_BRIDGE_URL`, `DRIVE_BRIDGE_SECRET` | See "Drive bridge" above. |
+| Copywriter (optional) | `ANTHROPIC_API_KEY`, optional `ANTHROPIC_MODEL` (default `claude-haiku-5-5`) | console.anthropic.com → API keys. Without it, New Product starts with blank copy. |
 | TikTok Ads | `TIKTOK_ACCESS_TOKEN`, `TIKTOK_ADVERTISER_IDS` | business-api.tiktok.com → create a developer app with Reporting permission, then authorize your ad accounts. |
 
 ## Run on your computer

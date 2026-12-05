@@ -55,7 +55,7 @@ type Item = {
 };
 
 const MAX_BYTES = 20 * 1024 * 1024;
-const PREPARE_AT_ONCE = 2;
+const PREPARE_AT_ONCE = 4;
 
 /** "I_Have_Cosmic_Feelings_Final_Colors (1).png" → "I Have Cosmic Feelings" */
 function titleFromFile(name: string): string {
@@ -113,14 +113,9 @@ export default function NewProductForm() {
 
   async function prepareOne(item: Item) {
     try {
-      patch(item.key, { status: "uploading", error: undefined });
-      let resourceUrl: string;
-      let notes = "";
-      if (item.drive) {
-        const r = await post<{ resourceUrl: string; caption: string }>("/api/new-product/from-drive", { fileId: item.drive.id, captionId: item.drive.captionId });
-        resourceUrl = r.resourceUrl;
-        notes = r.caption;
-      } else {
+      patch(item.key, { status: item.drive ? "building" : "uploading", error: undefined });
+      let resourceUrl = "";
+      if (!item.drive) {
         const file = item.file!;
         const target = await post<{ url: string; resourceUrl: string; parameters: { name: string; value: string }[] }>("/api/new-product/stage", {
           filename: file.name,
@@ -137,7 +132,7 @@ export default function NewProductForm() {
 
       patch(item.key, { status: "building" });
       const title = itemsRef.current.find((i) => i.key === item.key)?.title || item.title;
-      const p = await post<Prepared>("/api/new-product/prepare", { resourceUrl, title, notes });
+      const p = await post<Prepared>("/api/new-product/prepare", item.drive ? { driveFileId: item.drive.id, captionId: item.drive.captionId, title } : { resourceUrl, title });
       setCopywriter(p.copywriter);
       patch(item.key, { status: "ready", prep: p, title: p.title.replace(/\s+Tee$/i, ""), copy: p.copy, tags: p.copy.tags.join(", ") });
     } catch (e) {
@@ -375,7 +370,7 @@ export default function NewProductForm() {
             <button className="btn" onClick={() => setItems((l) => l.filter((i) => i.status !== "done"))} disabled={running || !counts.done}>
               Clear created
             </button>
-            <span className="note">Each one becomes a Printify product (saved, not published) and a Shopify draft at $29, SM–4XL.</span>
+            <span className="note">Each one becomes a Printify product (saved, not published) and a Shopify draft at $32, SM–4XL.</span>
           </div>
         </section>
       )}

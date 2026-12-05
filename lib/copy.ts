@@ -36,9 +36,12 @@ async function tagVocabulary(): Promise<string[]> {
   return tags.filter((t) => !/exclude|NOREVIEWS|klaviyo|subscriber-exclusive|LIMITED-RUN|limited-edition|halloween-2026/i.test(t));
 }
 
-const BRIEF = `You write product copy for CREEPTEE, a graphic tee brand built on original artwork.
-Voice: deadpan, self-aware dark comedy. Morbid, dry, confident understatement. Never exclamation marks, never "perfect for", never hype words.
-Every tee is a black Comfort Colors heavyweight garment-dyed tee, sizes SM to 4XL, $29.
+const BRIEF = `You write product-page copy for CREEPTEE, a horror and alternative-culture graphic tee brand built on original artwork.
+
+Voice: the weird friend. Dry, sarcastic, self-aware, occasionally absurd, never corporate, never trying too hard. Talk as "we" to "you", like a person, not a brand. The goal is the reader thinking "that's literally me" and "I need that."
+Product page rules: the design is the star. Let the art carry it; add one sharp line of personality (recognition or the joke), and keep it short. Confidence over enthusiasm. Lowest joke density of any channel: no persuasion stacking, no paragraph justifying a graphic tee. Specific beats vague ("for people who've watched the same horror movie 14 times", not "for horror fans"). Understatement is the main tool ("This one felt necessary." "Probably fine." "Nothing weird about this."). Patterns that fit: "For people who…", "You probably…", "We…", "Yeah…". Don't explain the joke on the shirt.
+Never: exclamation marks, hype, "perfect for", "elevate your wardrobe", "express yourself", "embrace the darkness", "unleash", "for those who dare", Gen-Z slang ("it's giving", "bestie", "POV"), fake community ("the CREEPTEE family"), sales pressure ("you NEED this"), emoji, or AI-marketing voice that describes a brand instead of talking like one. Words like weird, cursed, unhinged, creepy only when the idea genuinely calls for them, never as filler.
+Every tee is a black Comfort Colors heavyweight garment-dyed tee, sizes SM to 4XL, $32.
 
 Examples of the house style:
 - Title: What Am I Doing With My Lives Tee
@@ -92,7 +95,7 @@ Tag the tee so it lands in every collection it genuinely belongs to, and none it
 - Only if nothing on the list fits a main subject, you may add up to 2 new tags in the same lowercase prefix:kebab-case form.
 
 Reply with ONLY a JSON object, no prose and no code fences, with these keys:
-- "description": 1–2 short sentences in the house style (first sentence says plainly what the art shows, second is the deadpan turn).
+- "description": 1–2 short sentences in the house style: first says plainly what the art shows, second is the one line of personality. Under 30 words total.
 - "seoTitle": under 60 characters, ends with " | CREEPTEE", adds a plain search term (e.g. "Ghost Cat Tee").
 - "seoDescription": 130–155 characters, what the art shows plus "Black Comfort Colors tee, SM to 4XL."
 - "tags": array of tags as described above.

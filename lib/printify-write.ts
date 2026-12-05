@@ -99,7 +99,7 @@ export async function createProduct(opts: {
   if (hAt(scale) > maxH) scale = (maxH / hAt(scale)) * scale;
   const y = t.placement.topFrac + hAt(scale) / 2 / t.area.height;
 
-  const variants = t.variants.map((v) => ({ id: v.id, price: 2900, is_enabled: true }));
+  const variants = t.variants.map((v) => ({ id: v.id, price: Math.round(Number(process.env.TEE_PRICE || "32") * 100), is_enabled: true }));
   const skus = new Map(t.variants.map((v) => [v.id, opts.skuFor(v.size)]));
   const body = {
     title: opts.title,

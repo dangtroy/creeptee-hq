@@ -4,7 +4,7 @@ import { gql } from "./shopify";
 // Needs Admin API scopes: write_products, write_files, write_inventory, read_locations (plus the existing read scopes).
 
 export const SIZES = ["SM", "MD", "LG", "XL", "2XL", "3XL", "4XL"] as const;
-export const PRICE = "29.00";
+export const PRICE = process.env.TEE_PRICE || "32.00";
 
 /** "Things Are Happening Raccoon" → "THINGSAREHAPPENINGRACCOON" (the [DESIGN] SKU segment). */
 export function designKey(title: string): string {

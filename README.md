@@ -17,7 +17,7 @@ Private dashboard for CREEPTEE: Shopify sales, Meta and TikTok ad performance, a
 
 1. Pick the print file and type the design title. The browser uploads the file straight to Shopify (it's kept in Shopify → Files).
 2. The app trims the transparent edges (the art itself is never changed), builds the catalog-standard mockup (`lib/mockup.ts`, blank tee in `lib/assets/`) and drafts the description, SEO, tags and alt text. You edit anything you like.
-3. **Create** makes the Printify product first (saved, **never published**, CREEP- SKUs, blueprint/provider/print placement copied from the newest CREEPTEE Printify product), then the Shopify product as a **draft**: $29, SM–4XL, `CREEP-[DESIGN]-TEE-BLK-[SIZE]`, 9999 stock at the catalog's location, taxonomy + Google Shopping fields copied from the newest tee, added to New Arrivals.
+3. **Create** makes the Printify product first (saved, **never published**, CREEP- SKUs, blueprint/provider/print placement copied from the newest CREEPTEE Printify product), then the Shopify product as a **draft**: $32 (`TEE_PRICE`), SM–4XL, `CREEP-[DESIGN]-TEE-BLK-[SIZE]`, 9999 stock at the catalog's location, taxonomy + Google Shopping fields copied from the newest tee, added to New Arrivals.
 
 It refuses to create a second product with the same handle or design SKU unless you tick "Create anyway".
 

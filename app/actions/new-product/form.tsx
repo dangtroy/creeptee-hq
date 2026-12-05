@@ -27,9 +27,12 @@ type Created = {
 };
 
 type Status = "queued" | "uploading" | "building" | "ready" | "creating" | "done" | "failed";
+type DriveFinal = { id: string; name: string; folder: string; size: number; modified: string; captionId: string | null; url: string; key: string };
 type Item = {
   key: string;
-  file: File;
+  file?: File;
+  drive?: DriveFinal;
+  source: string;
   title: string;
   status: Status;
   prep?: Prepared;
@@ -103,20 +106,30 @@ export default function NewProductForm() {
   async function prepareOne(item: Item) {
     try {
       patch(item.key, { status: "uploading", error: undefined });
-      const target = await post<{ url: string; resourceUrl: string; parameters: { name: string; value: string }[] }>("/api/new-product/stage", {
-        filename: item.file.name,
-        mimeType: item.file.type,
-        size: item.file.size,
-      });
-      const form = new FormData();
-      target.parameters.forEach((p) => form.append(p.name, p.value));
-      form.append("file", item.file);
-      const up = await fetch(target.url, { method: "POST", body: form });
-      if (!up.ok) throw new Error(`Upload failed (${up.status})`);
+      let resourceUrl: string;
+      let notes = "";
+      if (item.drive) {
+        const r = await post<{ resourceUrl: string; caption: string }>("/api/new-product/from-drive", { fileId: item.drive.id, captionId: item.drive.captionId });
+        resourceUrl = r.resourceUrl;
+        notes = r.caption;
+      } else {
+        const file = item.file!;
+        const target = await post<{ url: string; resourceUrl: string; parameters: { name: string; value: string }[] }>("/api/new-product/stage", {
+          filename: file.name,
+          mimeType: file.type,
+          size: file.size,
+        });
+        const form = new FormData();
+        target.parameters.forEach((p) => form.append(p.name, p.value));
+        form.append("file", file);
+        const up = await fetch(target.url, { method: "POST", body: form });
+        if (!up.ok) throw new Error(`Upload failed (${up.status})`);
+        resourceUrl = target.resourceUrl;
+      }
 
       patch(item.key, { status: "building" });
       const title = itemsRef.current.find((i) => i.key === item.key)?.title || item.title;
-      const p = await post<Prepared>("/api/new-product/prepare", { resourceUrl: target.resourceUrl, title });
+      const p = await post<Prepared>("/api/new-product/prepare", { resourceUrl, title, notes });
       setCopywriter(p.copywriter);
       patch(item.key, { status: "ready", prep: p, title: p.title.replace(/\s+Tee$/i, ""), copy: p.copy, tags: p.copy.tags.join(", ") });
     } catch (e) {
@@ -136,7 +149,7 @@ export default function NewProductForm() {
     const fresh: Item[] = [];
     const bad: Item[] = [];
     for (const file of Array.from(files)) {
-      const base: Item = { key: `${file.name}-${file.size}-${Math.random().toString(36).slice(2, 7)}`, file, title: titleFromFile(file.name), status: "queued", tags: "", allowDup: false, skip: false };
+      const base: Item = { key: `${file.name}-${file.size}-${Math.random().toString(36).slice(2, 7)}`, file, source: file.name, title: titleFromFile(file.name), status: "queued", tags: "", allowDup: false, skip: false };
       if (!/^image\/(png|jpeg|webp)$/.test(file.type)) bad.push({ ...base, status: "failed", invalid: true, error: "Not a PNG, JPG or WebP." });
       else if (file.size > MAX_BYTES) bad.push({ ...base, status: "failed", invalid: true, error: "Over 20 MB, Shopify's limit. Export the PNG a little smaller." });
       else fresh.push(base);
@@ -147,6 +160,25 @@ export default function NewProductForm() {
       return next;
     });
     if (fresh.length) prepareAll(fresh);
+  }
+
+  function addDrive(files: DriveFinal[]) {
+    const fresh: Item[] = files.map((d) => ({
+      key: `drive-${d.id}-${Math.random().toString(36).slice(2, 7)}`,
+      drive: d,
+      source: `Drive · ${d.folder || "_Creeptee"}`,
+      title: titleFromFile(d.name),
+      status: "queued",
+      tags: "",
+      allowDup: false,
+      skip: false,
+    }));
+    setItems((list) => {
+      const next = [...list, ...fresh];
+      itemsRef.current = next;
+      return next;
+    });
+    prepareAll(fresh);
   }
 
   async function createAll() {
@@ -214,6 +246,8 @@ export default function NewProductForm() {
         />
       </div>
 
+      <DrivePicker onAdd={addDrive} queued={new Set(items.filter((i) => i.drive && i.status !== "failed").map((i) => i.drive!.id))} />
+
       {items.length > 0 && (
         <section className="panel">
           <div className="ph">
@@ -245,7 +279,7 @@ export default function NewProductForm() {
                   <div className="np-body">
                     <input aria-label="Title" value={it.title} disabled={!editable || running} onChange={(e) => patch(it.key, { title: e.target.value })} />
                     <span className="np-sub">
-                      {it.title.trim()} Tee · {it.file.name}
+                      {it.title.trim()} Tee · {it.source}
                     </span>
                     <span className={`pill ${it.status === "done" ? "ok" : it.status === "failed" ? "bad" : ""}`}>{it.skip ? "Skipped" : LABEL[it.status]}</span>
 
@@ -337,5 +371,110 @@ export default function NewProductForm() {
         </section>
       )}
     </>
+  );
+}
+
+function DrivePicker({ onAdd, queued }: { onAdd: (files: DriveFinal[]) => void; queued: Set<string> }) {
+  const [state, setState] = useState<"idle" | "loading" | "open" | "setup" | "error">("idle");
+  const [files, setFiles] = useState<DriveFinal[]>([]);
+  const [inShopify, setInShopify] = useState<Set<string>>(new Set());
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const [q, setQ] = useState("");
+  const [hideExisting, setHideExisting] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  async function load() {
+    setState("loading");
+    setError(null);
+    try {
+      const r = await post<{ ready: boolean; files: DriveFinal[]; shopifyKeys?: string[]; error?: string }>("/api/drive/list", {});
+      if (!r.ready) return setState("setup");
+      setFiles(r.files);
+      setInShopify(new Set(r.shopifyKeys || []));
+      setState("open");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+      setState("error");
+    }
+  }
+
+  const shown = files.filter(
+    (f) => (!hideExisting || !inShopify.has(f.key)) && (!q || `${f.name} ${f.folder}`.toLowerCase().includes(q.toLowerCase())),
+  );
+  const add = () => {
+    onAdd(files.filter((f) => picked.has(f.id)));
+    setPicked(new Set());
+  };
+
+  if (state !== "open") {
+    return (
+      <section className="panel np-drive">
+        <div className="ph">
+          <h2>Team Drive</h2>
+          <button className="btn" onClick={load} disabled={state === "loading"}>
+            {state === "loading" ? "Looking in _Creeptee…" : "Browse Final files"}
+          </button>
+        </div>
+        {state === "setup" && <p className="off">The Drive bridge isn&apos;t connected yet. See &ldquo;Drive bridge&rdquo; in the README (one-time, about 3 minutes).</p>}
+        {error && <p className="err">{error}</p>}
+      </section>
+    );
+  }
+
+  return (
+    <section className="panel np-drive">
+      <div className="ph">
+        <h2>Team Drive</h2>
+        <span className="meta">
+          {files.length} Final file{files.length === 1 ? "" : "s"} in _Creeptee
+        </span>
+      </div>
+      <div className="controls np-drive-bar">
+        <input aria-label="Search Drive files" placeholder="Search designs" value={q} onChange={(e) => setQ(e.target.value)} />
+        <label className="np-check">
+          <input type="checkbox" checked={hideExisting} onChange={(e) => setHideExisting(e.target.checked)} /> Hide ones already in Shopify
+        </label>
+      </div>
+      <div className="np-drive-list">
+        {shown.length === 0 && <p className="note">Nothing here{hideExisting ? " that isn't already in Shopify" : ""}.</p>}
+        {shown.map((f) => {
+          const exists = inShopify.has(f.key);
+          const isQueued = queued.has(f.id);
+          return (
+            <label key={f.id} className={`np-drive-row${isQueued ? " queued" : ""}`}>
+              <input
+                type="checkbox"
+                disabled={isQueued}
+                checked={picked.has(f.id) || isQueued}
+                onChange={(e) => {
+                  const next = new Set(picked);
+                  if (e.target.checked) next.add(f.id);
+                  else next.delete(f.id);
+                  setPicked(next);
+                }}
+              />
+              <span className="np-drive-name">
+                <b>{titleFromFile(f.name)}</b>
+                <span>
+                  {f.folder || "_Creeptee"} · {f.name} · {(f.size / 1048576).toFixed(1)} MB · {new Date(f.modified).toLocaleDateString()}
+                </span>
+              </span>
+              {isQueued ? <span className="pill">In batch</span> : exists ? <span className="pill">In Shopify</span> : null}
+              <a href={f.url} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()} className="np-link">
+                Open
+              </a>
+            </label>
+          );
+        })}
+      </div>
+      <div className="controls np-actions">
+        <button className="btn primary" onClick={add} disabled={!picked.size}>
+          Add {picked.size || ""} to batch
+        </button>
+        <button className="btn" onClick={load}>
+          Refresh
+        </button>
+      </div>
+    </section>
   );
 }

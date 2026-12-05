@@ -48,6 +48,7 @@ export async function stageUpload(filename: string, mimeType: string, fileSize: 
 
 /** Server-side upload of a generated file (the mockup) to a staged target. Returns the resourceUrl. */
 export async function uploadBuffer(filename: string, mimeType: string, buf: Buffer): Promise<string> {
+  if (!filename.includes(".")) filename += mimeType === "image/png" ? ".png" : ".jpg";
   const t = await stageUpload(filename, mimeType, buf.length);
   const form = new FormData();
   for (const p of t.parameters) form.append(p.name, p.value);

@@ -8,7 +8,7 @@ export const maxDuration = 120;
 // Nothing is created in Printify or as a product yet.
 export async function POST(request: Request) {
   try {
-    const { resourceUrl, title } = await request.json();
+    const { resourceUrl, title, notes } = await request.json();
     const name = String(title || "").trim().replace(/\s+tee$/i, "") + " Tee";
     const art = await createFileAndWait(resourceUrl, `${name} – print file`);
     const raw = Buffer.from(await (await fetch(art.url)).arrayBuffer());
@@ -19,7 +19,7 @@ export async function POST(request: Request) {
     const [mockupResourceUrl, clashes, copy] = await Promise.all([
       uploadBuffer(`${handle}_mockup_bg.png`, "image/png", mockup),
       findClashes(handle, designKey(name)),
-      writeCopy(name, await preview(trimmed.png, 1024)).catch((e) => {
+      writeCopy(name, await preview(trimmed.png, 1024), String(notes || "")).catch((e) => {
         console.error(`[copywriter] ${e instanceof Error ? e.message : e}`);
         return null;
       }),

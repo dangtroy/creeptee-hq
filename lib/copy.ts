@@ -50,14 +50,14 @@ Examples of the house style:
 - Title: What A Time To Be Alive Tee
   Description: One cat, eyes half shut, taking in the state of everything. Says it all, really.`;
 
-export async function writeCopy(title: string, artJpeg: Buffer): Promise<ProductCopy | null> {
+export async function writeCopy(title: string, artJpeg: Buffer, notes = ""): Promise<ProductCopy | null> {
   const key = process.env.ANTHROPIC_API_KEY;
   if (!key) return null;
   const vocab = await tagVocabulary();
 
   const ask = `${BRIEF}
 
-Look at the attached artwork for the tee titled "${title}". Describe only what is actually in the art.
+Look at the attached artwork for the tee titled "${title}". Describe only what is actually in the art.${notes ? `\n\nThe designer's social caption for this design, for tone and context only (don't copy it, ignore its hashtags):\n"""${notes.slice(0, 1500)}"""` : ""}
 Return JSON only, no prose, with these keys:
 - "description": 1–2 short sentences in the house style (first sentence says plainly what the art shows, second is the deadpan turn).
 - "seoTitle": under 60 characters, ends with " | CREEPTEE", adds a plain search term (e.g. "Ghost Cat Tee").
@@ -69,7 +69,7 @@ Return JSON only, no prose, with these keys:
     method: "POST",
     headers: { "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json" },
     body: JSON.stringify({
-      model: process.env.ANTHROPIC_MODEL || "claude-haiku-4-5-20251001",
+      model: process.env.ANTHROPIC_MODEL || "claude-haiku-5-5",
       max_tokens: 800,
       messages: [
         {

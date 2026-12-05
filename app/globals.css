@@ -166,3 +166,6 @@ td.name { max-width: 300px; overflow: hidden; text-overflow: ellipsis; white-spa
 .np-drive-row.queued { opacity: .55; cursor: default; }
 .np-drive-name { display: grid; min-width: 0; }
 .np-drive-name span { font-size: 11px; opacity: .6; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.np-body .np-tags { font: inherit; font-size: 12px; font-weight: 400; resize: vertical; line-height: 1.4; color: inherit; padding: 6px 8px; border: 1px solid var(--line); background: var(--bg); border-radius: 0; width: 100%; }
+.np-body .np-tags:focus { border-color: var(--ink); outline: none; }
+.np-lands { white-space: normal; }

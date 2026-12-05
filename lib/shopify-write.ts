@@ -151,6 +151,7 @@ export type NewProduct = {
   tags: string[];
   mockupResourceUrl: string;
   mockupAlt: string;
+  driveFileId?: string;
 };
 
 export async function createDraftProduct(p: NewProduct, t: ShopifyTemplate): Promise<{ id: string; handle: string; note?: string }> {
@@ -188,7 +189,11 @@ async function productSet(p: NewProduct, t: ShopifyTemplate, locationId: string)
         status: "DRAFT",
         tags: p.tags,
         seo: { title: p.seoTitle, description: p.seoDescription },
-        metafields: t.metafields,
+        metafields: [
+          ...t.metafields,
+          // Remembers which team-Drive file this product came from, so the Drive list knows it's already made.
+          ...(p.driveFileId ? [{ namespace: "creeptee", key: "drive_file_id", type: "single_line_text_field", value: p.driveFileId }] : []),
+        ],
         collections: t.collections.map((c) => c.id),
         files: [{ originalSource: p.mockupResourceUrl, contentType: "IMAGE", alt: p.mockupAlt }],
         productOptions: [{ name: "Size", values: SIZES.map((name) => ({ name })) }],

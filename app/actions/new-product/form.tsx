@@ -16,6 +16,7 @@ type Prepared = {
   aiCopy: boolean;
   copywriter: boolean;
   clashes: { id: string; title: string }[];
+  collectionRules: { title: string; tags: string[]; all: boolean }[];
   warnings: string[];
 };
 type Created = {
@@ -27,7 +28,14 @@ type Created = {
 };
 
 type Status = "queued" | "uploading" | "building" | "ready" | "creating" | "done" | "failed";
-type DriveFinal = { id: string; name: string; folder: string; size: number; modified: string; captionId: string | null; url: string; key: string };
+type DriveFinal = { id: string; name: string; folder: string; size: number; modified: string; captionId: string | null; url: string; key: string; made: "file" | "name" | null };
+
+/** Which tag-driven collections the current tags land in (T-Shirts and New Arrivals always apply). */
+function landsIn(tagText: string, rules: Prepared["collectionRules"]): string[] {
+  const have = new Set(tagText.split(",").map((t) => t.trim().toLowerCase()).filter(Boolean));
+  const hit = rules.filter((r) => (r.all ? r.tags.every((t) => have.has(t.toLowerCase())) : r.tags.some((t) => have.has(t.toLowerCase())))).map((r) => r.title);
+  return ["New Arrivals", "T-Shirts", ...hit.filter((t) => t !== "T-Shirts")];
+}
 type Item = {
   key: string;
   file?: File;
@@ -196,6 +204,7 @@ export default function NewProductForm() {
           ...cur.copy,
           tags: cur.tags.split(",").map((t) => t.trim()).filter(Boolean),
           allowDuplicate: cur.allowDup,
+          driveFileId: cur.drive?.id,
         });
         patch(cur.key, { status: "done", created: r });
       } catch (e) {
@@ -322,6 +331,8 @@ export default function NewProductForm() {
 
                     {it.status === "ready" && it.copy && (
                       <>
+                        <textarea aria-label="Tags" className="np-tags" rows={2} placeholder="Tags, comma separated" value={it.tags} disabled={running} onChange={(e) => patch(it.key, { tags: e.target.value })} />
+                        <span className="np-sub np-lands">Lands in: {landsIn(it.tags, it.prep?.collectionRules || []).join(", ")}</span>
                         <button className="np-link" onClick={() => setOpen(open === it.key ? null : it.key)} disabled={running}>
                           {open === it.key ? "Hide copy" : it.copy.description ? "Edit copy" : "Add copy"}
                         </button>
@@ -329,8 +340,6 @@ export default function NewProductForm() {
                           <div className="np-fields">
                             <label className="lbl">Description</label>
                             <textarea rows={3} value={it.copy.description} onChange={(e) => patch(it.key, { copy: { ...it.copy!, description: e.target.value } })} />
-                            <label className="lbl">Tags, comma separated</label>
-                            <input value={it.tags} onChange={(e) => patch(it.key, { tags: e.target.value })} />
                             <label className="lbl">SEO description</label>
                             <textarea rows={2} value={it.copy.seoDescription} onChange={(e) => patch(it.key, { copy: { ...it.copy!, seoDescription: e.target.value } })} />
                           </div>
@@ -377,7 +386,6 @@ export default function NewProductForm() {
 function DrivePicker({ onAdd, queued }: { onAdd: (files: DriveFinal[]) => void; queued: Set<string> }) {
   const [state, setState] = useState<"idle" | "loading" | "open" | "setup" | "error">("idle");
   const [files, setFiles] = useState<DriveFinal[]>([]);
-  const [inShopify, setInShopify] = useState<Set<string>>(new Set());
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [q, setQ] = useState("");
   const [hideExisting, setHideExisting] = useState(true);
@@ -387,10 +395,9 @@ function DrivePicker({ onAdd, queued }: { onAdd: (files: DriveFinal[]) => void; 
     setState("loading");
     setError(null);
     try {
-      const r = await post<{ ready: boolean; files: DriveFinal[]; shopifyKeys?: string[]; error?: string }>("/api/drive/list", {});
+      const r = await post<{ ready: boolean; files: DriveFinal[]; error?: string }>("/api/drive/list", {});
       if (!r.ready) return setState("setup");
       setFiles(r.files);
-      setInShopify(new Set(r.shopifyKeys || []));
       setState("open");
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -399,7 +406,7 @@ function DrivePicker({ onAdd, queued }: { onAdd: (files: DriveFinal[]) => void; 
   }
 
   const shown = files.filter(
-    (f) => (!hideExisting || !inShopify.has(f.key)) && (!q || `${f.name} ${f.folder}`.toLowerCase().includes(q.toLowerCase())),
+    (f) => (!hideExisting || !f.made) && (!q || `${f.name} ${f.folder}`.toLowerCase().includes(q.toLowerCase())),
   );
   const add = () => {
     onAdd(files.filter((f) => picked.has(f.id)));
@@ -438,7 +445,7 @@ function DrivePicker({ onAdd, queued }: { onAdd: (files: DriveFinal[]) => void; 
       <div className="np-drive-list">
         {shown.length === 0 && <p className="note">Nothing here{hideExisting ? " that isn't already in Shopify" : ""}.</p>}
         {shown.map((f) => {
-          const exists = inShopify.has(f.key);
+          const exists = f.made;
           const isQueued = queued.has(f.id);
           return (
             <label key={f.id} className={`np-drive-row${isQueued ? " queued" : ""}`}>
@@ -459,7 +466,13 @@ function DrivePicker({ onAdd, queued }: { onAdd: (files: DriveFinal[]) => void; 
                   {f.folder || "_Creeptee"} · {f.name} · {(f.size / 1048576).toFixed(1)} MB · {new Date(f.modified).toLocaleDateString()}
                 </span>
               </span>
-              {isQueued ? <span className="pill">In batch</span> : exists ? <span className="pill">In Shopify</span> : null}
+              {isQueued ? (
+                <span className="pill">In batch</span>
+              ) : exists === "file" ? (
+                <span className="pill ok">Made</span>
+              ) : exists === "name" ? (
+                <span className="pill" title="A Shopify product has the same name">In Shopify</span>
+              ) : null}
               <a href={f.url} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()} className="np-link">
                 Open
               </a>

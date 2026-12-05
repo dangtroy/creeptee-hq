@@ -58,6 +58,7 @@ export async function POST(request: Request) {
         tags,
         mockupResourceUrl: String(b.mockupResourceUrl),
         mockupAlt: String(b.alt || `${title} by CREEPTEE`),
+        driveFileId: b.driveFileId ? String(b.driveFileId) : undefined,
       },
       st,
     );

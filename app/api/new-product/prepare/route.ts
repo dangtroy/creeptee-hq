@@ -1,4 +1,4 @@
-import { defaultCopy, writeCopy } from "@/lib/copy";
+import { collectionRules, defaultCopy, writeCopy } from "@/lib/copy";
 import { buildMockup, preview, trimArt } from "@/lib/mockup";
 import { createFileAndWait, designKey, findClashes, handleFor, skuFor, uploadBuffer } from "@/lib/shopify-write";
 
@@ -16,18 +16,21 @@ export async function POST(request: Request) {
 
     const handle = handleFor(name);
     const mockup = await buildMockup(trimmed.png);
-    const [mockupResourceUrl, clashes, copy] = await Promise.all([
+    let copyError = "";
+    const [mockupResourceUrl, clashes, copy, rules] = await Promise.all([
       uploadBuffer(`${handle}_mockup_bg.png`, "image/png", mockup),
       findClashes(handle, designKey(name)),
       writeCopy(name, await preview(trimmed.png, 1024), String(notes || "")).catch((e) => {
-        console.error(`[copywriter] ${e instanceof Error ? e.message : e}`);
+        copyError = e instanceof Error ? e.message : String(e);
+        console.error(`[copywriter] ${copyError}`);
         return null;
       }),
+      collectionRules().catch(() => []),
     ]);
 
     const warnings: string[] = [];
     if (trimmed.width < 2400) warnings.push(`The art is only ${trimmed.width}px wide once trimmed. Printify prints best from the 5000px "Final" master.`);
-    if (process.env.ANTHROPIC_API_KEY && !copy) warnings.push("The copywriter didn't answer, so the copy fields start blank.");
+    if (process.env.ANTHROPIC_API_KEY && !copy) warnings.push(`The copywriter failed, so the copy starts blank. ${copyError.slice(0, 220)}`);
 
     const design = designKey(name);
     return Response.json({
@@ -43,6 +46,7 @@ export async function POST(request: Request) {
       aiCopy: Boolean(copy),
       copywriter: Boolean(process.env.ANTHROPIC_API_KEY),
       clashes,
+      collectionRules: rules,
       warnings,
     });
   } catch (e) {

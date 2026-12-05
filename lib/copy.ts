@@ -50,19 +50,52 @@ Examples of the house style:
 - Title: What A Time To Be Alive Tee
   Description: One cat, eyes half shut, taking in the state of everything. Says it all, really.`;
 
+export type CollectionRule = { title: string; tags: string[]; all: boolean };
+
+let rulesCache: { at: number; rules: CollectionRule[] } | null = null;
+
+/** Smart collections that are filled by product tags, with the tags that put a product in each. */
+export async function collectionRules(): Promise<CollectionRule[]> {
+  if (rulesCache && Date.now() - rulesCache.at < 10 * 60_000) return rulesCache.rules;
+  const d: any = await gql(`query { collections(first: 100) { nodes { title ruleSet { appliedDisjunctively rules { column relation condition } } } } }`, {});
+  const rules: CollectionRule[] = d.collections.nodes
+    .filter((c: any) => c.ruleSet?.rules?.length && c.ruleSet.rules.every((r: any) => r.column === "TAG" && r.relation === "EQUALS"))
+    .map((c: any) => ({ title: c.title, tags: c.ruleSet.rules.map((r: any) => r.condition), all: !c.ruleSet.appliedDisjunctively && c.ruleSet.rules.length > 1 }));
+  rulesCache = { at: Date.now(), rules };
+  return rules;
+}
+
+/** Which tag-driven collections a set of tags lands in. */
+export function landsIn(tags: string[], rules: CollectionRule[]): string[] {
+  const have = new Set(tags.map((t) => t.toLowerCase()));
+  return rules.filter((r) => (r.all ? r.tags.every((t) => have.has(t.toLowerCase())) : r.tags.some((t) => have.has(t.toLowerCase())))).map((r) => r.title);
+}
+
+const PREFIXES = /^(subject|theme|style|occasion):[a-z0-9-]+$/;
+
 export async function writeCopy(title: string, artJpeg: Buffer, notes = ""): Promise<ProductCopy | null> {
   const key = process.env.ANTHROPIC_API_KEY;
   if (!key) return null;
-  const vocab = await tagVocabulary();
+  const [vocab, rules] = await Promise.all([tagVocabulary(), collectionRules()]);
+  const collectionMap = rules.map((r) => `- ${r.title}: ${r.all ? "all of" : "any of"} ${r.tags.join(", ")}`).join("\n");
 
   const ask = `${BRIEF}
 
 Look at the attached artwork for the tee titled "${title}". Describe only what is actually in the art.${notes ? `\n\nThe designer's social caption for this design, for tone and context only (don't copy it, ignore its hashtags):\n"""${notes.slice(0, 1500)}"""` : ""}
-Return JSON only, no prose, with these keys:
+
+TAGS. Tags decide which store collections the tee appears in. These collections are filled automatically by tag:
+${collectionMap}
+Tag the tee so it lands in every collection it genuinely belongs to, and none it doesn't. Follow the store's tag system:
+- 1 "style:" tag (how the art is drawn), at least 1 "subject:" tag per main thing drawn, 1–3 "theme:" tags (the joke or mood), 1 "occasion:" tag (use occasion:everyday unless it is clearly seasonal).
+- Plus 2–5 plain tags shoppers search (e.g. cat, cats, ghost, halloween). Use the plain tag "halloween" only for clearly Halloween designs.
+- Prefer tags from this existing list (exact spelling): ${JSON.stringify(vocab)}
+- Only if nothing on the list fits a main subject, you may add up to 2 new tags in the same lowercase prefix:kebab-case form.
+
+Reply with ONLY a JSON object, no prose and no code fences, with these keys:
 - "description": 1–2 short sentences in the house style (first sentence says plainly what the art shows, second is the deadpan turn).
 - "seoTitle": under 60 characters, ends with " | CREEPTEE", adds a plain search term (e.g. "Ghost Cat Tee").
 - "seoDescription": 130–155 characters, what the art shows plus "Black Comfort Colors tee, SM to 4XL."
-- "tags": 6–12 tags chosen ONLY from this existing list (exact spelling): ${JSON.stringify(vocab)}
+- "tags": array of tags as described above.
 - "alt": alt text, "<what the art shows> graphic on black t-shirt – ${bare(title)} Tee by CREEPTEE"`;
 
   const res = await fetch("https://api.anthropic.com/v1/messages", {
@@ -70,7 +103,8 @@ Return JSON only, no prose, with these keys:
     headers: { "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json" },
     body: JSON.stringify({
       model: process.env.ANTHROPIC_MODEL || "claude-haiku-5-5",
-      max_tokens: 800,
+      // Roomy on purpose: a short budget can be used up before the JSON is written.
+      max_tokens: 4000,
       messages: [
         {
           role: "user",
@@ -84,16 +118,28 @@ Return JSON only, no prose, with these keys:
   });
   const body = await res.json().catch(() => null);
   if (!res.ok) throw new Error(`Copywriter ${res.status}: ${body?.error?.message || "request failed"}`);
-  const text: string = body?.content?.find((c: any) => c.type === "text")?.text || "";
-  const json = text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1);
-  const out = JSON.parse(json);
-  const allowed = new Set(vocab);
+  const text: string = (body?.content || []).filter((c: any) => c.type === "text").map((c: any) => c.text).join("\n");
+  const a = text.indexOf("{");
+  const b = text.lastIndexOf("}");
+  if (a < 0 || b <= a) throw new Error(`Copywriter returned no JSON (stop: ${body?.stop_reason || "?"}, model: ${body?.model || "?"}): ${text.slice(0, 160) || JSON.stringify(body?.content || body).slice(0, 160)}`);
+  const out = JSON.parse(text.slice(a, b + 1));
+  const known = new Map(vocab.map((t) => [t.toLowerCase(), t]));
+  let added = 0;
+  const tags: string[] = [];
+  for (const raw of Array.isArray(out.tags) ? out.tags.map((t: unknown) => String(t).trim()) : []) {
+    const hit = known.get(raw.toLowerCase());
+    if (hit) tags.push(hit);
+    else if (PREFIXES.test(raw) && added < 2) {
+      tags.push(raw);
+      added++;
+    }
+  }
   const fallback = defaultCopy(title);
   return {
     description: String(out.description || ""),
     seoTitle: String(out.seoTitle || fallback.seoTitle),
     seoDescription: String(out.seoDescription || ""),
-    tags: (Array.isArray(out.tags) ? out.tags : []).map(String).filter((t: string) => allowed.has(t)),
+    tags: [...new Set(tags)],
     alt: String(out.alt || fallback.alt),
   };
 }

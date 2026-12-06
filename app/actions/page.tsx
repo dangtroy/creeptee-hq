@@ -7,6 +7,7 @@ export const metadata = { title: "Actions · CREEPTEE HQ" };
 const ACTIONS: { name: string; blurb: string; href?: string }[] = [
   { name: "New products", blurb: "Drop a batch of print files → mockups, Printify products and Shopify drafts.", href: "/actions/new-product" },
   { name: "Ads for a product", blurb: "Pick a product → 4:5 + 9:16 ad images and paused Meta ads in your New Drop ad sets.", href: "/actions/new-ads" },
+  { name: "Create ad", blurb: "Real-looking flat-lay ad photos of any tee with Google Nano Banana, in every ad size.", href: "/actions/create-ad" },
   { name: "Ad check", blurb: "Daily read on Meta and TikTok with pause, scale and refresh calls." },
   { name: "Ad research", blurb: "Top category ads from Meta Ad Library, turned into creative tests." },
   { name: "Creator outreach", blurb: "Daily Trybe messages, drafted for approval." },

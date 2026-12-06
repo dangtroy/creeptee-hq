@@ -21,6 +21,15 @@ Private dashboard for CREEPTEE: Shopify sales, Meta and TikTok ad performance, a
 
 It refuses to create a second product with the same handle or design SKU unless you tick "Create anyway".
 
+### Create ad (`/actions/create-ad`)
+
+Real-looking ad photos with Google's Nano Banana image models (Gemini API), billed per image to the Google account behind `GEMINI_API_KEY`.
+1. Pick one or two products (their mockup and print file are sent as references) or upload your own design/mockup.
+2. Pick a scene (dry grass, concrete, sand, deck, straw, candlelit table) and optionally add notes, a size (4:5, 9:16, 1:1, 16:9) and a model (Nano Banana 2 by default, Pro for finer detail).
+3. "Make 2 options" runs two generations in parallel. On any photo: **Check art** (Claude compares the graphics and the Comfort Colors neck label against the originals), **Change something** (keeps the photo, changes one thing), **All sizes** (same photo in the other sizes), **Download**.
+
+The prompt rules live in `lib/ad-scenes.ts` (the approved daylight-realism setup) and the real neck label reference is `lib/assets/cc1717-neck-label.jpg`.
+
 ### Team Drive (in New products)
 
 "Browse Final files" lists every PNG with "Final" in its name inside the shared **_Creeptee** Drive folder, newest first, and hides designs already in Shopify. Ticked files go into the same batch as dropped files. The design's caption doc ("legenda-...") is passed to the copywriter as context.
@@ -49,6 +58,7 @@ See `.env.example` for the full list. A platform with missing variables shows a 
 | Printify | `PRINTIFY_API_TOKEN` | Printify → Account → Connections → Generate token. |
 | Drive (optional) | `DRIVE_BRIDGE_URL`, `DRIVE_BRIDGE_SECRET` | See "Drive bridge" above. |
 | Copywriter (optional) | `ANTHROPIC_API_KEY`, optional `ANTHROPIC_MODEL` (default `claude-haiku-5-5`) | console.anthropic.com → API keys. Without it, New Product starts with blank copy. |
+| Create ad | `GEMINI_API_KEY`, optional `GEMINI_IMAGE_MODEL` (default `gemini-3.1-flash-image`), optional `ANTHROPIC_CHECK_MODEL` (default `claude-sonnet-5-5`) | aistudio.google.com → Get API key, with billing on. Set a monthly budget cap in Google Cloud Billing. |
 | TikTok Ads | `TIKTOK_ACCESS_TOKEN`, `TIKTOK_ADVERTISER_IDS` | business-api.tiktok.com → create a developer app with Reporting permission, then authorize your ad accounts. |
 
 ## Run on your computer

@@ -5,6 +5,7 @@ const nextConfig: NextConfig = {
   outputFileTracingIncludes: {
     "/api/new-product/*": ["./lib/assets/**/*"],
     "/api/ads/*": ["./lib/assets/**/*"],
+    "/api/create-ad/*": ["./lib/assets/**/*"],
   },
 };
 

@@ -131,12 +131,27 @@ export async function shopifyTemplate(): Promise<ShopifyTemplate> {
 }
 
 /** Existing products that already use this handle or design SKU, so a drop is never created twice. */
+// Only true duplicates count: a product with this exact handle, or a variant SKU for this exact design.
+// The old single search ("handle:… OR sku:CREEP-<DESIGN>-*") matched loosely, so "Choose Darkness"
+// was flagged as a copy of "Always Choose Darkness".
 export async function findClashes(handle: string, design: string): Promise<{ title: string; id: string }[]> {
-  const d = await gql(
-    `query($q: String!) { products(first: 5, query: $q) { nodes { id title } } }`,
-    { q: `handle:${handle} OR sku:CREEP-${design}-*` },
+  const d: {
+    productByIdentifier: { id: string; title: string } | null;
+    productVariants: { nodes: { sku: string | null; product: { id: string; title: string } }[] };
+  } = await gql(
+    `query($handle: String!, $q: String!) {
+      productByIdentifier(identifier: { handle: $handle }) { id title }
+      productVariants(first: 100, query: $q) { nodes { sku product { id title } } }
+    }`,
+    { handle, q: `sku:CREEP-${design}*` },
   );
-  return d.products.nodes;
+  const prefix = `CREEP-${design}-`.toUpperCase();
+  const found = new Map<string, { id: string; title: string }>();
+  if (d.productByIdentifier) found.set(d.productByIdentifier.id, d.productByIdentifier);
+  for (const v of d.productVariants.nodes) {
+    if ((v.sku || "").toUpperCase().startsWith(prefix)) found.set(v.product.id, v.product);
+  }
+  return [...found.values()];
 }
 
 // ---------- create ----------

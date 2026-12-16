@@ -6,7 +6,7 @@ export const metadata = { title: "New product · CREEPTEE HQ" };
 
 export default function NewProductPage() {
   return (
-    <div className="wrap narrow">
+    <div className="wrap">
       <header className="top">
         <Link href="/" style={{ textDecoration: "none" }}>
           <Brand />

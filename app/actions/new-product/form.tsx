@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { BACKGROUNDS, type TeeColor } from "@/lib/colors";
 
-type Mockup = { color: TeeColor; resourceUrl: string; preview: string };
+type Mockup = { color: TeeColor; preview: string };
 type Palette = { colors: TeeColor[]; defaultColor: string; live: boolean; error?: string };
 type Look = { colors: string[]; background: string };
 const lookKey = (l: Look) => `${l.colors.map((c) => c.toLowerCase()).join(",")}|${l.background}`;
@@ -60,10 +60,10 @@ type Item = {
   error?: string;
   partial?: { id: string; url: string };
   invalid?: boolean;
-  /** Shirt colors and background picked in review; the mockups in `built` match `builtKey`. */
+  /** Shirt colors and background picked in review. `built` holds previews made on `builtBg` (may include colors since unpicked). */
   look: Look;
   built?: Mockup[];
-  builtKey?: string;
+  builtBg?: string;
   view?: string;
   rebuilding?: boolean;
   showColors?: boolean;
@@ -100,7 +100,7 @@ async function post<T>(url: string, body: unknown): Promise<T> {
 const LABEL: Record<Status, string> = {
   queued: "Waiting",
   uploading: "Uploading",
-  building: "Building mockup",
+  building: "Building preview",
   ready: "Ready",
   creating: "Creating",
   done: "Created",
@@ -182,18 +182,19 @@ export default function NewProductForm() {
         background: cur.look.background,
       });
       setCopywriter(p.copywriter);
-      const built: Look = { colors: p.mockups.map((m) => m.color.name), background: p.background };
+      const now = itemsRef.current.find((i) => i.key === item.key);
       patch(item.key, {
         status: "ready",
         prep: p,
         title: p.title.replace(/\s+Tee$/i, ""),
         copy: p.copy,
         tags: p.copy.tags.join(", "),
-        look: built,
         built: p.mockups,
-        builtKey: lookKey(built),
+        builtBg: p.background,
         view: p.mockups[0]?.color.name,
       });
+      // Picks changed while it was building: preview the difference.
+      if (now && lookKey(now.look) !== lookKey({ colors: p.mockups.map((m) => m.color.name), background: p.background })) setTimeout(() => refresh(item.key), 0);
     } catch (e) {
       patch(item.key, { status: "failed", error: e instanceof Error ? e.message : String(e) });
     }
@@ -207,24 +208,36 @@ export default function NewProductForm() {
     await Promise.all(Array.from({ length: Math.min(PREPARE_AT_ONCE, queue.length) }, worker));
   }
 
-  async function rebuild(key: string) {
+  // Previews refresh on their own a moment after the colors or background change. Only colors without a
+  // preview on the current background are built, so adding one color costs one small image.
+  const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+  const seq = useRef(new Map<string, number>());
+  function setItemLook(key: string, l: Look) {
+    patch(key, { look: l });
+    clearTimeout(timers.current.get(key));
+    timers.current.set(key, setTimeout(() => refresh(key), 350));
+  }
+
+  async function refresh(key: string) {
     const it = itemsRef.current.find((i) => i.key === key);
     if (!it?.prep) return;
+    const sameBg = it.builtBg === it.look.background;
+    const have = new Set(sameBg ? (it.built || []).map((m) => m.color.name.toLowerCase()) : []);
+    const need = it.look.colors.filter((c) => !have.has(c.toLowerCase()));
+    if (!need.length) return;
+    const n = (seq.current.get(key) || 0) + 1;
+    seq.current.set(key, n);
     patch(key, { rebuilding: true, error: undefined });
     try {
-      const r = await post<{ background: string; mockups: Mockup[] }>("/api/new-product/mockups", {
-        title: it.title,
-        artUrl: it.prep.artUrl,
-        colors: it.look.colors,
-        background: it.look.background,
-      });
-      const built: Look = { colors: r.mockups.map((m) => m.color.name), background: r.background };
-      const now = itemsRef.current.find((i) => i.key === key);
-      // If the picks changed again while this was building, keep them (the card will ask for another rebuild).
-      const same = now && lookKey(now.look) === lookKey(it.look);
-      patch(key, { rebuilding: false, built: r.mockups, builtKey: lookKey(built), ...(same ? { look: built } : {}), view: r.mockups[0]?.color.name });
+      const r = await post<{ background: string; mockups: Mockup[] }>("/api/new-product/mockups", { artUrl: it.prep.artUrl, colors: need, background: it.look.background });
+      if (seq.current.get(key) !== n) return;
+      const cur = itemsRef.current.find((i) => i.key === key);
+      const keep = cur && cur.builtBg === r.background ? cur.built || [] : [];
+      const built = [...keep.filter((m) => !r.mockups.some((x) => x.color.name === m.color.name)), ...r.mockups];
+      patch(key, { rebuilding: false, built, builtBg: r.background });
+      if (cur && lookKey(cur.look) !== lookKey(it.look)) refresh(key);
     } catch (e) {
-      patch(key, { rebuilding: false, error: e instanceof Error ? e.message : String(e) });
+      if (seq.current.get(key) === n) patch(key, { rebuilding: false, error: e instanceof Error ? e.message : String(e) });
     }
   }
 
@@ -236,7 +249,7 @@ export default function NewProductForm() {
       itemsRef.current = next;
       return next;
     });
-    keys.forEach((k) => itemsRef.current.find((i) => i.key === k)?.prep && rebuild(k));
+    setTimeout(() => keys.forEach((k) => refresh(k)), 0);
   }
 
   function addFiles(files: FileList | File[]) {
@@ -287,7 +300,8 @@ export default function NewProductForm() {
         const r = await post<Created>("/api/new-product/create", {
           title: cur.title,
           artUrl: cur.prep.artUrl,
-          mockups: (cur.built || []).map((m) => ({ name: m.color.name, resourceUrl: m.resourceUrl })),
+          colors: cur.look.colors,
+          background: cur.look.background,
           ...cur.copy,
           tags: cur.tags.split(",").map((t) => t.trim()).filter(Boolean),
           allowDuplicate: cur.allowDup,
@@ -306,68 +320,69 @@ export default function NewProductForm() {
 
   const counts = items.reduce<Record<string, number>>((c, i) => ((c[i.status] = (c[i.status] || 0) + 1), c), {});
   const readyCount = items.filter(canCreate).length;
-  const stale = items.filter((i) => i.status === "ready" && !i.skip && (i.rebuilding || lookKey(i.look) !== i.builtKey)).length;
   const busy = items.some((i) => i.status === "uploading" || i.status === "building" || i.status === "queued");
   const colorsOf = (names: string[]) => names.map((n) => palette?.colors.find((c) => c.name === n) || { name: n, hex: "#8c8a86", code: "" });
 
   return (
     <>
-      <section className="panel np-look">
-        <div className="ph">
-          <h2>Shirt colors &amp; background</h2>
-          <span className="meta">{palette?.live ? "Comfort Colors 1717 · from Printify" : palette ? "Printify not reachable · preview list" : "Loading colors…"}</span>
-        </div>
-        <LookPicker palette={palette} look={look} onChange={setLook} />
-        <span className="note">
-          New designs start with these. Each design can change them below before anything is created.
-          {items.some((i) => i.prep) && (
-            <>
-              {" "}
-              <button className="np-link" onClick={applyLookToAll} disabled={running}>
-                Apply to every design in the batch
-              </button>
-            </>
-          )}
-        </span>
-      </section>
-
-      <div
-        className={`panel np-drop${drag ? " on" : ""}`}
-        onDragOver={(e) => {
-          e.preventDefault();
-          setDrag(true);
-        }}
-        onDragLeave={() => setDrag(false)}
-        onDrop={(e) => {
-          e.preventDefault();
-          setDrag(false);
-          addFiles(e.dataTransfer.files);
-        }}
-        onClick={() => inputRef.current?.click()}
-        role="button"
-        tabIndex={0}
-        onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && inputRef.current?.click()}
-      >
-        <b>Drop print files here</b>
-        <span>The 5000px &ldquo;Final&rdquo; PNGs, transparent background, up to 20 MB each. Titles come from the file names; you can edit them before anything is created.</span>
-        <input
-          ref={inputRef}
-          type="file"
-          accept="image/png,image/jpeg,image/webp"
-          multiple
-          hidden
-          onChange={(e) => {
-            if (e.target.files) addFiles(e.target.files);
-            e.target.value = "";
+      <div className="np-top">
+        <div
+          className={`panel np-drop${drag ? " on" : ""}`}
+          onDragOver={(e) => {
+            e.preventDefault();
+            setDrag(true);
           }}
-        />
+          onDragLeave={() => setDrag(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setDrag(false);
+            addFiles(e.dataTransfer.files);
+          }}
+          onClick={() => inputRef.current?.click()}
+          role="button"
+          tabIndex={0}
+          onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && inputRef.current?.click()}
+        >
+          <b>Drop print files here</b>
+          <span>The 5000px &ldquo;Final&rdquo; PNGs, transparent, up to 20 MB each. Titles come from the file names.</span>
+          <input
+            ref={inputRef}
+            type="file"
+            accept="image/png,image/jpeg,image/webp"
+            multiple
+            hidden
+            onChange={(e) => {
+              if (e.target.files) addFiles(e.target.files);
+              e.target.value = "";
+            }}
+          />
+        </div>
+
+        <section className="panel np-look">
+          <div className="ph">
+            <h2>Shirt colors &amp; background</h2>
+            <span className="meta">{palette?.live ? "Comfort Colors 1717 · from Printify" : palette ? "Printify not reachable · preview list" : "Loading colors…"}</span>
+          </div>
+          <LookPicker palette={palette} look={look} onChange={setLook} />
+          <span className="note">
+            New designs start with these, and each design can change them.
+            {items.some((i) => i.prep) && (
+              <>
+                {" "}
+                <button className="np-link" onClick={applyLookToAll} disabled={running}>
+                  Apply to every design
+                </button>
+              </>
+            )}
+          </span>
+        </section>
       </div>
 
       <DrivePicker onAdd={addDrive} queued={new Set(items.filter((i) => i.drive && i.status !== "failed").map((i) => i.drive!.id))} />
 
       {items.length > 0 && (
         <section className="panel">
-          <div className="ph">
+          <div className="ph np-head">
             <h2>
               {items.length} design{items.length === 1 ? "" : "s"}
             </h2>
@@ -376,19 +391,33 @@ export default function NewProductForm() {
                 .map(([s, n]) => `${n} ${LABEL[s as Status].toLowerCase()}`)
                 .join(" · ")}
             </span>
+            <div className="controls np-head-actions">
+              <button className="btn" onClick={() => setItems((l) => l.filter((i) => i.status !== "done"))} disabled={running || !counts.done}>
+                Clear created
+              </button>
+              <button className="btn primary" onClick={createAll} disabled={running || busy || !readyCount}>
+                {running ? "Creating…" : busy ? "Building previews…" : `Create ${readyCount} product${readyCount === 1 ? "" : "s"}`}
+              </button>
+            </div>
           </div>
-          {copywriter === false && <p className="note">Descriptions and tags start blank (no copywriter key). Fill them in now, or later in Shopify.</p>}
+          <p className="note">
+            Each one becomes a Printify product (saved, not published) with the picked colors, and a Shopify draft at $32, SM–4XL. Full-size mockups are made when you create.
+            {copywriter === false && " Descriptions and tags start blank (no copywriter key)."}
+          </p>
 
           <div className="np-batch">
             {items.map((it) => {
               const clash = it.prep?.clashes.length ? it.prep.clashes.map((c) => c.title).join(", ") : null;
               const editable = it.status === "ready" || it.status === "failed";
-              const shown = it.built?.find((m) => m.color.name === it.view) || it.built?.[0];
-              const isStale = Boolean(it.prep) && lookKey(it.look) !== it.builtKey;
+              const ready = it.status === "ready" && Boolean(it.copy);
+              // Previews for the picked colors on the picked background, in pick order.
+              const current = it.builtBg === it.look.background ? it.look.colors.map((n) => it.built?.find((m) => m.color.name.toLowerCase() === n.toLowerCase())).filter((m): m is Mockup => Boolean(m)) : [];
+              const shown = current.find((m) => m.color.name === it.view) || current[0] || it.built?.[0];
+              const waiting = it.rebuilding || current.length < it.look.colors.length;
               return (
                 <article key={it.key} className={`np-card ${it.status}${it.skip ? " skipped" : ""}`}>
                   <div className="np-thumbcol">
-                    <div className={`np-thumb${it.rebuilding ? " dim" : ""}`}>
+                    <div className={`np-thumb${it.prep && waiting ? " dim" : ""}`}>
                       {shown ? (
                         // eslint-disable-next-line @next/next/no-img-element -- generated preview
                         <img src={shown.preview} alt={`${it.copy?.alt || it.title} (${shown.color.name})`} />
@@ -396,9 +425,9 @@ export default function NewProductForm() {
                         <span>{LABEL[it.status]}…</span>
                       )}
                     </div>
-                    {(it.built?.length || 0) > 1 && (
+                    {current.length > 1 && (
                       <div className="np-dots" role="group" aria-label="Show mockup for color">
-                        {it.built!.map((m) => (
+                        {current.map((m) => (
                           <button
                             key={m.color.name}
                             className={`np-sw sm${m.color.name === shown?.color.name ? " on" : ""}`}
@@ -412,13 +441,13 @@ export default function NewProductForm() {
                       </div>
                     )}
                   </div>
+
                   <div className="np-body">
                     <input aria-label="Title" value={it.title} disabled={!editable || running} onChange={(e) => patch(it.key, { title: e.target.value })} />
                     <span className="np-sub">
                       {it.title.trim()} Tee · {it.source}
                     </span>
                     <span className={`pill ${it.status === "done" ? "ok" : it.status === "failed" ? "bad" : ""}`}>{it.skip ? "Skipped" : LABEL[it.status]}</span>
-
                     {clash && it.status === "ready" && (
                       <label className="np-check err">
                         <input type="checkbox" checked={it.allowDup} onChange={(e) => patch(it.key, { allowDup: e.target.checked })} /> Already in Shopify ({clash}). Create anyway
@@ -439,7 +468,6 @@ export default function NewProductForm() {
                         and delete it before retrying.
                       </p>
                     )}
-
                     {it.created && (
                       <div className="controls">
                         <a className="btn" href={it.created.shopify.admin} target="_blank" rel="noreferrer">
@@ -456,54 +484,8 @@ export default function NewProductForm() {
                         {w}
                       </p>
                     ))}
-
-                    {it.status === "ready" && it.copy && (
-                      <>
-                        <div className="np-look-row">
-                          <button className="np-chips" onClick={() => patch(it.key, { showColors: !it.showColors })} disabled={running} aria-expanded={Boolean(it.showColors)}>
-                            {colorsOf(it.look.colors).map((c) => (
-                              <i key={c.name} className="np-sw sm" style={{ background: c.hex }} title={c.name} />
-                            ))}
-                            <span>
-                              {it.look.colors.length === 1 ? it.look.colors[0] : `${it.look.colors.length} colors`} · {bgLabel(it.look.background)}
-                            </span>
-                          </button>
-                        </div>
-                        {it.showColors && (
-                          <LookPicker palette={palette} look={it.look} onChange={(l) => patch(it.key, { look: l })} compact />
-                        )}
-                        {isStale && (
-                          <button className="btn np-rebuild" onClick={() => rebuild(it.key)} disabled={it.rebuilding || running}>
-                            {it.rebuilding ? "Building mockups…" : "Rebuild mockups"}
-                          </button>
-                        )}
-                        <textarea aria-label="Tags" className="np-tags" rows={2} placeholder="Tags, comma separated" value={it.tags} disabled={running} onChange={(e) => patch(it.key, { tags: e.target.value })} />
-                        <span className="np-sub np-lands">Lands in: {landsIn(it.tags, it.prep?.collectionRules || []).join(", ")}</span>
-                        <button className="np-link" onClick={() => setOpen(open === it.key ? null : it.key)} disabled={running}>
-                          {open === it.key ? "Hide copy" : it.copy.description ? "Edit copy" : "Add copy"}
-                        </button>
-                        {open === it.key && (
-                          <div className="np-fields">
-                            <label className="lbl">SEO title</label>
-                            <input value={it.copy.seoTitle} onChange={(e) => patch(it.key, { copy: { ...it.copy!, seoTitle: e.target.value } })} />
-                            <label className="lbl">Description</label>
-                            <textarea rows={3} value={it.copy.description} onChange={(e) => patch(it.key, { copy: { ...it.copy!, description: e.target.value } })} />
-                            <label className="lbl">SEO description</label>
-                            <textarea rows={2} value={it.copy.seoDescription} onChange={(e) => patch(it.key, { copy: { ...it.copy!, seoDescription: e.target.value } })} />
-                            <label className="lbl">Image alt text</label>
-                            <input value={it.copy.alt} onChange={(e) => patch(it.key, { copy: { ...it.copy!, alt: e.target.value } })} />
-                          </div>
-                        )}
-                        <label className="np-check">
-                          <input type="checkbox" checked={it.skip} onChange={(e) => patch(it.key, { skip: e.target.checked })} disabled={running} /> Skip this one
-                        </label>
-                      </>
-                    )}
                     {it.status === "failed" && !it.invalid && !running && (
-                      <button
-                        className="np-link"
-                        onClick={() => (it.prep ? patch(it.key, { status: "ready", error: undefined, partial: undefined }) : prepareOne(it))}
-                      >
+                      <button className="np-link" onClick={() => (it.prep ? patch(it.key, { status: "ready", error: undefined, partial: undefined }) : prepareOne(it))}>
                         {it.prep ? "Retry" : "Try again"}
                       </button>
                     )}
@@ -513,21 +495,66 @@ export default function NewProductForm() {
                       </button>
                     )}
                   </div>
+
+                  {ready && (
+                    <>
+                      <div className="np-col">
+                        <span className="lbl">Colors &amp; background</span>
+                        <button className="np-chips" onClick={() => patch(it.key, { showColors: !it.showColors })} disabled={running} aria-expanded={Boolean(it.showColors)}>
+                          {colorsOf(it.look.colors).map((c) => (
+                            <i key={c.name} className="np-sw sm" style={{ background: c.hex }} title={c.name} />
+                          ))}
+                          <span>
+                            {it.look.colors.length === 1 ? it.look.colors[0] : `${it.look.colors.length} colors`} · {bgLabel(it.look.background)}
+                          </span>
+                        </button>
+                        <span className="np-sub">{it.rebuilding ? "Updating previews…" : it.showColors ? "Previews update as you pick" : "Click to change"}</span>
+                      </div>
+
+                      <div className="np-col">
+                        <span className="lbl">Tags</span>
+                        <textarea aria-label="Tags" className="np-tags" rows={2} placeholder="Tags, comma separated" value={it.tags} disabled={running} onChange={(e) => patch(it.key, { tags: e.target.value })} />
+                        <span className="np-sub np-lands">Lands in: {landsIn(it.tags, it.prep?.collectionRules || []).join(", ")}</span>
+                        <div className="np-look-row">
+                          <button className="np-link" onClick={() => setOpen(open === it.key ? null : it.key)} disabled={running}>
+                            {open === it.key ? "Hide copy" : it.copy!.description ? "Edit copy & SEO" : "Add copy"}
+                          </button>
+                          <label className="np-check np-skip">
+                            <input type="checkbox" checked={it.skip} onChange={(e) => patch(it.key, { skip: e.target.checked })} disabled={running} /> Skip
+                          </label>
+                        </div>
+                      </div>
+
+                      {it.showColors && (
+                        <div className="np-span">
+                          <LookPicker palette={palette} look={it.look} onChange={(l) => setItemLook(it.key, l)} compact />
+                        </div>
+                      )}
+                      {open === it.key && (
+                        <div className="np-span np-copy">
+                          <label>
+                            <span className="lbl">SEO title</span>
+                            <input value={it.copy!.seoTitle} onChange={(e) => patch(it.key, { copy: { ...it.copy!, seoTitle: e.target.value } })} />
+                          </label>
+                          <label>
+                            <span className="lbl">Image alt text</span>
+                            <input value={it.copy!.alt} onChange={(e) => patch(it.key, { copy: { ...it.copy!, alt: e.target.value } })} />
+                          </label>
+                          <label>
+                            <span className="lbl">Description</span>
+                            <textarea rows={3} value={it.copy!.description} onChange={(e) => patch(it.key, { copy: { ...it.copy!, description: e.target.value } })} />
+                          </label>
+                          <label>
+                            <span className="lbl">SEO description</span>
+                            <textarea rows={3} value={it.copy!.seoDescription} onChange={(e) => patch(it.key, { copy: { ...it.copy!, seoDescription: e.target.value } })} />
+                          </label>
+                        </div>
+                      )}
+                    </>
+                  )}
                 </article>
               );
             })}
-          </div>
-
-          <div className="controls np-actions">
-            <button className="btn primary" onClick={createAll} disabled={running || busy || !readyCount}>
-              {running ? "Creating…" : busy ? "Building mockups…" : `Create ${readyCount} product${readyCount === 1 ? "" : "s"}`}
-            </button>
-            <button className="btn" onClick={() => setItems((l) => l.filter((i) => i.status !== "done"))} disabled={running || !counts.done}>
-              Clear created
-            </button>
-            <span className="note">
-              {stale ? `${stale} design${stale === 1 ? " needs its" : "s need their"} mockups rebuilt first. ` : ""}Each one becomes a Printify product (saved, not published) with the picked colors, and a Shopify draft at $32, SM–4XL.
-            </span>
           </div>
         </section>
       )}
@@ -536,7 +563,7 @@ export default function NewProductForm() {
 }
 
 function canCreate(i: Item): boolean {
-  return i.status === "ready" && !i.skip && (!i.prep?.clashes.length || i.allowDup) && !i.rebuilding && Boolean(i.built?.length) && lookKey(i.look) === i.builtKey;
+  return i.status === "ready" && !i.skip && (!i.prep?.clashes.length || i.allowDup) && i.look.colors.length > 0;
 }
 
 function bgLabel(bg: string): string {

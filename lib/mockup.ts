@@ -25,8 +25,23 @@ const SHIRT = path.join(ASSETS, "cc1717-black-cutout.png");
 
 const hexRgb = (h: string) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
 const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
-const shirts = new Map<string, Promise<Buffer>>();
-let blackBase: Promise<{ data: Buffer; info: { width: number; height: number }; lum: Buffer; soft: Buffer }> | null = null;
+
+// Everything below can be built at a smaller scale for quick previews (0.4 = 800x1000). Each scale
+// keeps its own copy of the blank, the dyed shirts and the shadow, so they're made once per server.
+const once = new Map<string, Promise<unknown>>();
+function memo<T>(key: string, make: () => Promise<T>): Promise<T> {
+  if (!once.has(key)) {
+    const p = make();
+    p.catch(() => once.delete(key));
+    once.set(key, p);
+  }
+  return once.get(key) as Promise<T>;
+}
+
+function blank(s: number): Promise<Buffer> {
+  if (s === 1) return memo("blank|1", () => readFile(SHIRT));
+  return memo(`blank|${s}`, () => sharp(SHIRT).resize(Math.round(W * s), Math.round(H * s)).png({ compressionLevel: 0 }).toBuffer());
+}
 
 /**
  * The blank tee in a given Comfort Colors shade. A real photo wins when one is saved as
@@ -34,24 +49,24 @@ let blackBase: Promise<{ data: Buffer; info: { width: number; height: number }; 
  * re-dyed: its folds, seams and garment-dye texture become shading on the new color, and the neck
  * label keeps its own colors. Black itself is the untouched photo.
  */
-export function shirtFor(color?: Pick<TeeColor, "name" | "hex"> | null): Promise<Buffer> {
-  if (!color || /^black$/i.test(color.name.trim())) return readFile(SHIRT);
-  const key = `${slug(color.name)}|${color.hex}`;
-  if (!shirts.has(key)) {
-    const photo = path.join(ASSETS, `cc1717-${slug(color.name)}-cutout.png`);
-    shirts.set(key, existsSync(photo) ? readFile(photo) : dye(color.hex));
-  }
-  return shirts.get(key)!;
+export function shirtFor(color?: Pick<TeeColor, "name" | "hex"> | null, s = 1): Promise<Buffer> {
+  if (!color || /^black$/i.test(color.name.trim())) return blank(s);
+  const photo = path.join(ASSETS, `cc1717-${slug(color.name)}-cutout.png`);
+  return memo(`shirt|${slug(color.name)}|${color.hex}|${s}`, async () => {
+    if (!existsSync(photo)) return dye(color.hex, s);
+    if (s === 1) return readFile(photo);
+    return sharp(photo).resize(Math.round(W * s), Math.round(H * s)).png({ compressionLevel: 0 }).toBuffer();
+  });
 }
 
-async function dye(hex: string): Promise<Buffer> {
-  blackBase ||= (async () => {
-    const { data, info } = await sharp(SHIRT).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
-    const lum = await sharp(SHIRT).removeAlpha().greyscale().raw().toBuffer();
-    const soft = await sharp(SHIRT).removeAlpha().greyscale().blur(4).raw().toBuffer();
+async function dye(hex: string, s: number): Promise<Buffer> {
+  const { data, info, lum, soft } = await memo(`black|${s}`, async () => {
+    const src = await blank(s);
+    const { data, info } = await sharp(src).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+    const lum = await sharp(src).removeAlpha().greyscale().raw().toBuffer();
+    const soft = await sharp(src).removeAlpha().greyscale().blur(Math.max(0.3, 4 * s)).raw().toBuffer();
     return { data, info, lum, soft };
-  })();
-  const { data, info, lum, soft } = await blackBase;
+  });
   const T = hexRgb(hex);
   const tl = (0.299 * T[0] + 0.587 * T[1] + 0.114 * T[2]) / 255;
   // Lighter shirts get softer shading and less of the wash texture, like the real garment-dyed blanks.
@@ -72,13 +87,61 @@ async function dye(hex: string): Promise<Buffer> {
       out[i + c] = Math.max(0, Math.min(255, Math.round(v * (1 - keep) + data[i + c] * keep)));
     }
   }
-  return sharp(out, { raw: { width: info.width, height: info.height, channels: 4 } }).png().toBuffer();
+  return sharp(out, { raw: { width: info.width, height: info.height, channels: 4 } }).png({ compressionLevel: 0 }).toBuffer();
 }
 
-/** Trims transparent padding so placement depends on the visible design, not the canvas. Pixels are untouched. */
+/** Box around every pixel that isn't (nearly) transparent, from raw RGBA. Null when nothing is visible. */
+function alphaBox(data: Buffer, w: number, h: number): { left: number; top: number; width: number; height: number } | null {
+  let minX = w, minY = h, maxX = -1, maxY = -1;
+  for (let y = 0; y < h; y++) {
+    const row = y * w * 4 + 3;
+    let first = -1;
+    for (let x = 0; x < w; x++) if (data[row + x * 4] > 1) { first = x; break; }
+    if (first < 0) continue;
+    let last = first;
+    for (let x = w - 1; x > first; x--) if (data[row + x * 4] > 1) { last = x; break; }
+    if (y < minY) minY = y;
+    maxY = y;
+    if (first < minX) minX = first;
+    if (last > maxX) maxX = last;
+  }
+  return maxX < 0 ? null : { left: minX, top: minY, width: maxX - minX + 1, height: maxY - minY + 1 };
+}
+
+/**
+ * Trims transparent padding so placement depends on the visible design, not the canvas. Pixels are untouched.
+ * Finds the edges by scanning the alpha channel (several times faster than libvips' trim on a 5000px master);
+ * art with no transparency falls back to trimming a solid border.
+ */
 export async function trimArt(art: Buffer): Promise<{ png: Buffer; width: number; height: number }> {
+  const meta = await sharp(art).metadata();
+  if (meta.hasAlpha) {
+    const { data, info } = await sharp(art).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+    const box = alphaBox(data, info.width, info.height) || { left: 0, top: 0, width: info.width, height: info.height };
+    const png = await sharp(data, { raw: { width: info.width, height: info.height, channels: 4 } }).extract(box).png().toBuffer();
+    return { png, width: box.width, height: box.height };
+  }
   const { data, info } = await sharp(art).ensureAlpha().trim({ threshold: 1 }).png().toBuffer({ resolveWithObject: true });
   return { png: data, width: info.width, height: info.height };
+}
+
+/**
+ * The art for mockups only: trimmed like trimArt, but first scaled down to what a mockup can show
+ * (the backdrop is the largest use, ~2600px). Much faster than trimming the 5000px master.
+ * `width` is the trimmed width at the original size, for the "art is too small" warning.
+ */
+export async function mockupArt(art: Buffer): Promise<{ png: Buffer; width: number; height: number }> {
+  const meta = await sharp(art).metadata();
+  const k = Math.min(1, 2700 / (meta.width || 1), 3400 / (meta.height || 1));
+  const small = sharp(art).resize({ width: Math.max(1, Math.round((meta.width || 1) * k)), kernel: "lanczos3" });
+  if (!meta.hasAlpha) {
+    const { data, info } = await small.ensureAlpha().trim({ threshold: 1 }).png({ compressionLevel: 0 }).toBuffer({ resolveWithObject: true });
+    return { png: data, width: Math.round(info.width / k), height: Math.round(info.height / k) };
+  }
+  const { data, info } = await small.ensureAlpha().raw().toBuffer({ resolveWithObject: true });
+  const box = alphaBox(data, info.width, info.height) || { left: 0, top: 0, width: info.width, height: info.height };
+  const png = await sharp(data, { raw: { width: info.width, height: info.height, channels: 4 } }).extract(box).png({ compressionLevel: 0 }).toBuffer();
+  return { png, width: Math.round(box.width / k), height: Math.round(box.height / k) };
 }
 
 /** Small JPEG for previews in the browser and for the copywriter. */
@@ -88,6 +151,11 @@ export async function preview(img: Buffer, width = 640): Promise<Buffer> {
 
 /** Story/Reels height: same 2000px width at 9:16. */
 export const STORY_H = Math.round((W * 16) / 9);
+
+/** Preview scale: 800x1000, about 6x less work than full size. */
+export const PREVIEW_SCALE = 0.4;
+
+export type MockupOpts = { scale?: number; format?: "png" | "jpeg" };
 
 /**
  * Builds the product mockup from already-trimmed art (see trimArt). `canvasH` makes a taller canvas
@@ -99,54 +167,60 @@ export async function buildMockup(trimmed: Buffer, canvasH = H, opts: { color?: 
   return one;
 }
 
-/** One mockup per shirt color, sharing the printed art and the backdrop. The art is only resized. */
-export async function buildMockups(trimmed: Buffer, colors: (TeeColor | null)[], background: Background = "art", canvasH = H): Promise<Buffer[]> {
-  const dy = Math.round((canvasH - H) / 2);
+/**
+ * One mockup per shirt color, sharing the printed art and the backdrop. The art is only resized.
+ * `scale` below 1 makes a smaller copy for previews; `format` "jpeg" is a high-quality JPEG
+ * (4:4:4, q92), which encodes and uploads several times faster than a PNG of the same image.
+ */
+export async function buildMockups(trimmed: Buffer, colors: (TeeColor | null)[], background: Background = "art", canvasH = H, opts: MockupOpts = {}): Promise<Buffer[]> {
+  const s = opts.scale || 1;
+  const w = Math.round(W * s);
+  const h = Math.round(canvasH * s);
+  const dy = Math.round((h - Math.round(H * s)) / 2);
   const meta = await sharp(trimmed).metadata();
   const aw = meta.width || 1;
   const ah = meta.height || 1;
 
-  const scale = Math.min(PRINT.maxW / aw, PRINT.maxH / ah);
-  const pw = Math.round(aw * scale);
-  const ph = Math.round(ah * scale);
-  const printed = await sharp(trimmed).resize(pw, ph, { kernel: "lanczos3" }).png().toBuffer();
-
-  const backdrop = background === "art" ? await buildBackdrop(trimmed, Math.round(pw * BG_ART_SCALE), canvasH) : solid(background, canvasH);
-
-  // On a plain background a soft shadow keeps a light shirt from melting into it (white tee on white).
-  const shadow = background === "art" ? [] : [{ input: await shirtShadow(), left: 0, top: dy }];
+  const scale = Math.min((PRINT.maxW * s) / aw, (PRINT.maxH * s) / ah);
+  const pw = Math.max(1, Math.round(aw * scale));
+  const ph = Math.max(1, Math.round(ah * scale));
+  const [printed, backdrop, shadow] = await Promise.all([
+    sharp(trimmed).resize(pw, ph, { kernel: "lanczos3" }).png({ compressionLevel: 0 }).toBuffer(),
+    background === "art" ? buildBackdrop(trimmed, Math.round(pw * BG_ART_SCALE), w, h) : Promise.resolve(solid(background, w, h)),
+    // On a plain background a soft shadow keeps a light shirt from melting into it (white tee on white).
+    background === "art" ? Promise.resolve(null) : shirtShadow(s),
+  ]);
 
   return Promise.all(
-    colors.map(async (color) =>
-      sharp(backdrop, { raw: { width: W, height: canvasH, channels: 3 } })
-        .composite([
-          ...shadow,
-          { input: await shirtFor(color), left: 0, top: dy },
-          { input: printed, left: Math.round(PRINT.centerX - pw / 2), top: PRINT.top + dy },
-        ])
-        .png({ compressionLevel: 9 })
-        .toBuffer(),
-    ),
+    colors.map(async (color) => {
+      const img = sharp(backdrop, { raw: { width: w, height: h, channels: 3 } }).composite([
+        ...(shadow ? [{ input: shadow, left: 0, top: dy }] : []),
+        { input: await shirtFor(color, s), left: 0, top: dy },
+        { input: printed, left: Math.round(PRINT.centerX * s - pw / 2), top: Math.round(PRINT.top * s) + dy },
+      ]);
+      return opts.format === "jpeg" ? img.jpeg({ quality: 92, chromaSubsampling: "4:4:4" }).toBuffer() : img.png({ compressionLevel: 6 }).toBuffer();
+    }),
   );
 }
 
-let shadowPng: Promise<Buffer> | null = null;
-function shirtShadow(): Promise<Buffer> {
-  shadowPng ||= (async () => {
-    const alpha = await sharp(SHIRT).ensureAlpha().extractChannel(3).raw().toBuffer();
-    // Shirt silhouette at 22%, nudged 14px down, then softened.
-    const shifted = Buffer.alloc(W * H);
-    for (let i = 0; i < W * (H - 14); i++) shifted[i + W * 14] = Math.round(alpha[i] * 0.22);
-    const mask = await sharp(shifted, { raw: { width: W, height: H, channels: 1 } }).blur(16).extractChannel(0).raw().toBuffer();
-    const black = Buffer.alloc(W * H * 3);
-    return sharp(black, { raw: { width: W, height: H, channels: 3 } }).joinChannel(mask, { raw: { width: W, height: H, channels: 1 } }).png().toBuffer();
-  })();
-  return shadowPng;
+function shirtShadow(s: number): Promise<Buffer> {
+  return memo(`shadow|${s}`, async () => {
+    const w = Math.round(W * s);
+    const h = Math.round(H * s);
+    const alpha = await sharp(await blank(s)).ensureAlpha().extractChannel(3).raw().toBuffer();
+    // Shirt silhouette at 22%, nudged down a little, then softened.
+    const off = Math.max(1, Math.round(14 * s));
+    const shifted = Buffer.alloc(w * h);
+    for (let i = 0; i < w * (h - off); i++) shifted[i + w * off] = Math.round(alpha[i] * 0.22);
+    const mask = await sharp(shifted, { raw: { width: w, height: h, channels: 1 } }).blur(Math.max(0.3, 16 * s)).extractChannel(0).raw().toBuffer();
+    const black = Buffer.alloc(w * h * 3);
+    return sharp(black, { raw: { width: w, height: h, channels: 3 } }).joinChannel(mask, { raw: { width: w, height: h, channels: 1 } }).png({ compressionLevel: 0 }).toBuffer();
+  });
 }
 
-function solid(hex: string, H: number): Buffer {
+function solid(hex: string, w: number, h: number): Buffer {
   const [r, g, b] = hexRgb(hex);
-  const out = Buffer.alloc(W * H * 3);
+  const out = Buffer.alloc(w * h * 3);
   for (let o = 0; o < out.length; o += 3) {
     out[o] = r;
     out[o + 1] = g;
@@ -156,7 +230,7 @@ function solid(hex: string, H: number): Buffer {
 }
 
 // Charcoal canvas with the art enlarged, centered, and pushed down to a dim warm grey.
-async function buildBackdrop(art: Buffer, width: number, H: number): Promise<Buffer> {
+async function buildBackdrop(art: Buffer, width: number, W: number, H: number): Promise<Buffer> {
   const { data, info } = await sharp(art).resize({ width, kernel: "lanczos3" }).ensureAlpha().raw().toBuffer({ resolveWithObject: true });
   const out = Buffer.alloc(W * H * 3);
   const ox = Math.round((W - info.width) / 2);

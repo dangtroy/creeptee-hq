@@ -1,6 +1,6 @@
 import { cached } from "./core";
 import { FALLBACK_COLORS, teeColor, uniqueCodes, type Background, type TeeColor } from "./colors";
-import { buildMockups, preview } from "./mockup";
+import { buildMockups, mockupArt, PREVIEW_SCALE } from "./mockup";
 import { printifyTemplate } from "./printify-write";
 import { uploadBuffer } from "./shopify-write";
 
@@ -27,24 +27,54 @@ export function pickColors(names: unknown, list: TeeColor[], fallback: string): 
   return uniqueCodes(picked.length ? picked : [byName.get(fallback.toLowerCase()) || teeColor(fallback)]);
 }
 
-export type MockupOut = { color: TeeColor; resourceUrl: string; preview: string };
+// The mockup-sized art per print file, so changing colors or background never re-downloads or re-trims it.
+const arts = new Map<string, Promise<{ png: Buffer; width: number; height: number }>>();
 
-/** Builds one mockup per color on the chosen background, uploads each to Shopify staging, and returns small previews. */
-export async function makeMockups(trimmed: Buffer, handle: string, colors: TeeColor[], background: Background): Promise<MockupOut[]> {
-  const out: MockupOut[] = [];
-  // Three at a time keeps memory in check on Vercel (each full-size mockup is ~20 MB raw).
+/** Mockup-sized art for a print file URL (cached per server). Pass `raw` when the bytes are already in hand. */
+export function artFor(url: string, raw?: Buffer): Promise<{ png: Buffer; width: number; height: number }> {
+  if (!arts.has(url)) {
+    const p = (async () => {
+      let bytes = raw;
+      if (!bytes) {
+        const r = await fetch(url);
+        if (!r.ok) throw new Error(`Couldn't re-read the art (${r.status})`);
+        bytes = Buffer.from(await r.arrayBuffer());
+      }
+      return mockupArt(bytes);
+    })();
+    p.catch(() => arts.delete(url));
+    if (arts.size > 40) arts.delete(arts.keys().next().value!);
+    arts.set(url, p);
+  }
+  return arts.get(url)!;
+}
+
+/** Saves art already trimmed in this request under its Shopify URL, for later rebuilds. */
+export function seedArt(url: string, art: { png: Buffer; width: number; height: number }) {
+  arts.set(url, Promise.resolve(art));
+}
+
+export type MockupPreview = { color: TeeColor; preview: string };
+
+/** Quick 800x1000 previews for the review step. Nothing is uploaded; the full-size mockups are made on Create. */
+export async function previewMockups(art: Buffer, colors: TeeColor[], background: Background): Promise<MockupPreview[]> {
+  const imgs = await buildMockups(art, colors, background, undefined, { scale: PREVIEW_SCALE, format: "jpeg" });
+  return imgs.map((img, i) => ({ color: colors[i], preview: `data:image/jpeg;base64,${img.toString("base64")}` }));
+}
+
+/** Full-size mockups (2000x2500, high-quality JPEG), uploaded to Shopify staging. Three at a time to keep memory in check. */
+export async function uploadMockups(art: Buffer, handle: string, colors: TeeColor[], background: Background): Promise<{ color: TeeColor; resourceUrl: string }[]> {
+  const out: { color: TeeColor; resourceUrl: string }[] = [];
+  const uploads: Promise<void>[] = [];
   for (let i = 0; i < colors.length; i += 3) {
     const group = colors.slice(i, i + 3);
-    const images = await buildMockups(trimmed, group, background);
-    out.push(
-      ...(await Promise.all(
-        images.map(async (img, j) => ({
-          color: group[j],
-          resourceUrl: await uploadBuffer(`${handle}_mockup_${group[j].code.toLowerCase()}.png`, "image/png", img),
-          preview: `data:image/jpeg;base64,${(await preview(img, 720)).toString("base64")}`,
-        })),
-      )),
-    );
+    const images = await buildMockups(art, group, background, undefined, { format: "jpeg" });
+    // Uploads run while the next group builds.
+    images.forEach((img, j) => {
+      const at = i + j;
+      uploads.push(uploadBuffer(`${handle}_mockup_${group[j].code.toLowerCase()}.jpg`, "image/jpeg", img).then((resourceUrl) => void (out[at] = { color: group[j], resourceUrl })));
+    });
   }
+  await Promise.all(uploads);
   return out;
 }

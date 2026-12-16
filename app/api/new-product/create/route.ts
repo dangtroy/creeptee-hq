@@ -1,5 +1,6 @@
 import { trimArt } from "@/lib/mockup";
-import { pickColors } from "@/lib/new-product";
+import { isBackground } from "@/lib/colors";
+import { artFor, pickColors, uploadMockups } from "@/lib/new-product";
 import { createProduct, printifyEditUrl, printifyTemplate, uploadArt, variantsFor } from "@/lib/printify-write";
 import { adminUrl, createDraftProduct, designKey, findClashes, handleFor, shopifyTemplate, skuFor } from "@/lib/shopify-write";
 
@@ -33,12 +34,15 @@ export async function POST(request: Request) {
       }),
     ]);
 
-    // Colors come from the review step, each with the mockup built for it. Names are checked against Printify's list.
-    const sent: { name: string; resourceUrl: string }[] = Array.isArray(b.mockups) ? b.mockups : [];
-    const mockupFor = new Map(sent.map((m) => [String(m.name).toLowerCase(), String(m.resourceUrl || "")]));
-    const colors = pickColors(sent.map((m) => m.name), pt.colors, pt.defaultColor).filter((c) => mockupFor.get(c.name.toLowerCase()));
-    if (!colors.length) return Response.json({ error: "No shirt colors with a mockup. Pick colors and rebuild the mockups." }, { status: 400 });
+    // Colors and background come from the review step; names are checked against Printify's list.
+    const colors = pickColors(b.colors, pt.colors, pt.defaultColor);
+    if (colors.length > 12) return Response.json({ error: "Pick 12 colors or fewer per design." }, { status: 400 });
+    const background = isBackground(b.background) ? b.background : "art";
     const { variants, missing } = variantsFor(pt, colors);
+
+    // Full-size mockups build and upload to Shopify while Printify gets the print file.
+    const mockups = artFor(String(b.artUrl), raw).then((a) => uploadMockups(a.png, handle, colors, background));
+    mockups.catch(() => {});
 
     // Printify gets the trimmed print file at full resolution; the pixels themselves are untouched.
     const art = await trimArt(raw);
@@ -55,6 +59,7 @@ export async function POST(request: Request) {
     });
     done.printify = { id: p.id, url: printifyEditUrl(pt.shopId, p.id) };
 
+    const mockupFor = new Map((await mockups).map((m) => [m.color.name.toLowerCase(), m.resourceUrl]));
     const description = String(b.description || "").trim();
     const product = await createDraftProduct(
       {

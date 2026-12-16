@@ -1,4 +1,5 @@
 import { getJson } from "./core";
+import { teeColor, type TeeColor } from "./colors";
 
 // Write side of Printify for the New Product action. Products are created but NEVER published:
 // publishing would push Printify's own listing and price over the Shopify product.
@@ -27,6 +28,12 @@ export type PrintifyTemplate = {
   blueprintId: number;
   providerId: number;
   variants: { id: number; size: string }[];
+  /** Every color + size the print provider offers for this blueprint. */
+  catalog: { id: number; color: string; size: string }[];
+  /** Shirt colors on offer, in the provider's order, with swatch hex and SKU code. */
+  colors: TeeColor[];
+  /** The template product's own color (Black for the CREEPTEE catalog). */
+  defaultColor: string;
   placement: { x: number; topFrac: number; widthFrac: number; angle: number };
   area: { width: number; height: number };
 };
@@ -59,6 +66,21 @@ export async function printifyTemplate(): Promise<PrintifyTemplate> {
   if (!variants.length) throw new Error(`Printify: "${product.title}" has no enabled variants to copy`);
 
   const catalog = await pf(`/catalog/blueprints/${product.blueprint_id}/print_providers/${product.print_provider_id}/variants.json`);
+  const all = (catalog.variants || []).map((v: any) => {
+    const raw = String(v.options?.size || "").toUpperCase();
+    return { id: v.id as number, color: String(v.options?.color || "").trim(), size: SIZE_MAP[raw] || raw };
+  });
+
+  // Swatch hex from the product's own color option when Printify includes it; else our table.
+  const hexes = new Map<string, string>();
+  for (const o of product.options || []) {
+    if (o.type !== "color") continue;
+    for (const v of o.values || []) if (v.title && v.colors?.[0]) hexes.set(String(v.title).trim().toLowerCase(), v.colors[0]);
+  }
+  const names = [...new Set(all.map((v: { color: string }) => v.color).filter(Boolean))] as string[];
+  const colors = names.map((n) => teeColor(n, hexes.get(n.toLowerCase())));
+  const defaultColor = all.find((v: { id: number }) => v.id === variants[0].id)?.color || "Black";
+
   const ph = (catalog.variants || []).find((v: any) => v.id === variants[0].id)?.placeholders?.find((p: any) => p.position === "front");
   const area = { width: ph?.width || 4500, height: ph?.height || 5100 };
 
@@ -70,7 +92,25 @@ export async function printifyTemplate(): Promise<PrintifyTemplate> {
     placement = { x: img.x ?? 0.5, topFrac: Math.max(0, (img.y ?? 0.5) - hFrac / 2), widthFrac: img.scale, angle: img.angle || 0 };
   }
 
-  return { shopId: shop, title: product.title, blueprintId: product.blueprint_id, providerId: product.print_provider_id, variants, placement, area };
+  return { shopId: shop, title: product.title, blueprintId: product.blueprint_id, providerId: product.print_provider_id, variants, catalog: all, colors, defaultColor, placement, area };
+}
+
+/**
+ * The Printify variants for the chosen colors in the template's sizes (SM–4XL), in color order.
+ * A size a color doesn't come in is left out and listed in `missing`.
+ */
+export function variantsFor(t: PrintifyTemplate, colors: TeeColor[]): { variants: { id: number; color: TeeColor; size: string }[]; missing: string[] } {
+  const sizes = [...new Set(t.variants.map((v) => v.size))]; // a multi-color template repeats each size
+  const variants: { id: number; color: TeeColor; size: string }[] = [];
+  const missing: string[] = [];
+  for (const color of colors) {
+    for (const size of sizes) {
+      const hit = t.catalog.find((v) => v.color.toLowerCase() === color.name.toLowerCase() && v.size === size);
+      if (hit) variants.push({ id: hit.id, color, size });
+      else missing.push(`${color.name} ${size}`);
+    }
+  }
+  return { variants, missing };
 }
 
 /** Uploads the print file (base64) to the Printify media library. */
@@ -89,9 +129,11 @@ export async function createProduct(opts: {
   imageId: string;
   imageW: number;
   imageH: number;
-  skuFor: (size: string) => string;
+  variants: { id: number; color: TeeColor; size: string }[];
+  skuFor: (color: TeeColor, size: string) => string;
 }): Promise<{ id: string; skuMismatches: string[] }> {
   const { t } = opts;
+  if (!opts.variants.length) throw new Error("Printify: none of the chosen colors come in these sizes.");
   // Same printed width as the template; taller art is shrunk so it never runs past the print area.
   const maxH = Math.min(1.27 * t.placement.widthFrac * t.area.width, (0.98 - t.placement.topFrac) * t.area.height);
   let scale = t.placement.widthFrac;
@@ -99,8 +141,8 @@ export async function createProduct(opts: {
   if (hAt(scale) > maxH) scale = (maxH / hAt(scale)) * scale;
   const y = t.placement.topFrac + hAt(scale) / 2 / t.area.height;
 
-  const variants = t.variants.map((v) => ({ id: v.id, price: Math.round(Number(process.env.TEE_PRICE || "32") * 100), is_enabled: true }));
-  const skus = new Map(t.variants.map((v) => [v.id, opts.skuFor(v.size)]));
+  const variants = opts.variants.map((v) => ({ id: v.id, price: Math.round(Number(process.env.TEE_PRICE || "32") * 100), is_enabled: true }));
+  const skus = new Map(opts.variants.map((v) => [v.id, opts.skuFor(v.color, v.size)]));
   const body = {
     title: opts.title,
     description: opts.description,
@@ -109,7 +151,7 @@ export async function createProduct(opts: {
     variants,
     print_areas: [
       {
-        variant_ids: t.variants.map((v) => v.id),
+        variant_ids: opts.variants.map((v) => v.id),
         placeholders: [{ position: "front", images: [{ id: opts.imageId, x: t.placement.x, y, scale, angle: t.placement.angle }] }],
       },
     ],

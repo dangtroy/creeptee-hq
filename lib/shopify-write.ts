@@ -1,3 +1,4 @@
+import type { TeeColor } from "./colors";
 import { gql } from "./shopify";
 
 // Write side of Shopify for the New Product action.
@@ -15,7 +16,7 @@ export function designKey(title: string): string {
     .toUpperCase();
 }
 
-export const skuFor = (design: string, size: string) => `CREEP-${design}-TEE-BLK-${size}`;
+export const skuFor = (design: string, size: string, colorCode = "BLK") => `CREEP-${design}-TEE-${colorCode}-${size}`;
 
 export function handleFor(title: string): string {
   const base = title.trim().replace(/\s+tee$/i, "");
@@ -149,7 +150,8 @@ export type NewProduct = {
   seoTitle: string;
   seoDescription: string;
   tags: string[];
-  mockupResourceUrl: string;
+  /** One entry per shirt color, in the order shown on the product (first = featured image). */
+  colors: { color: TeeColor; mockupResourceUrl: string; sizes: string[] }[];
   mockupAlt: string;
   driveFileId?: string;
 };
@@ -171,6 +173,14 @@ export async function createDraftProduct(p: NewProduct, t: ShopifyTemplate): Pro
 }
 
 async function productSet(p: NewProduct, t: ShopifyTemplate, locationId: string): Promise<{ id: string; handle: string }> {
+  // One color keeps the catalog's Size-only layout; two or more add a Color option, each color with its own mockup.
+  const multi = p.colors.length > 1;
+  const usedSizes = SIZES.filter((s) => p.colors.some((c) => c.sizes.includes(s)));
+  const file = (c: NewProduct["colors"][number]) => ({
+    originalSource: c.mockupResourceUrl,
+    contentType: "IMAGE",
+    alt: multi ? `${p.mockupAlt} (${c.color.name})` : p.mockupAlt,
+  });
   const d = await gql(
     `mutation($input: ProductSetInput!) {
       productSet(input: $input, synchronous: true) {
@@ -195,22 +205,29 @@ async function productSet(p: NewProduct, t: ShopifyTemplate, locationId: string)
           ...(p.driveFileId ? [{ namespace: "creeptee", key: "drive_file_id", type: "single_line_text_field", value: p.driveFileId }] : []),
         ],
         collections: t.collections.map((c) => c.id),
-        files: [{ originalSource: p.mockupResourceUrl, contentType: "IMAGE", alt: p.mockupAlt }],
-        productOptions: [{ name: "Size", values: SIZES.map((name) => ({ name })) }],
-        variants: SIZES.map((size, i) => ({
-          position: i + 1,
-          optionValues: [{ optionName: "Size", name: size }],
-          sku: skuFor(p.design, size),
-          price: PRICE,
-          taxable: true,
-          inventoryPolicy: "DENY",
-          inventoryItem: {
-            tracked: true,
-            requiresShipping: true,
-            ...(t.weight ? { measurement: { weight: t.weight } } : {}),
-          },
-          inventoryQuantities: [{ locationId, name: "available", quantity: 9999 }],
-        })),
+        files: p.colors.map((c) => file(c)),
+        productOptions: multi
+          ? [
+              { name: "Color", values: p.colors.map((c) => ({ name: c.color.name })) },
+              { name: "Size", values: usedSizes.map((name) => ({ name })) },
+            ]
+          : [{ name: "Size", values: usedSizes.map((name) => ({ name })) }],
+        variants: p.colors.flatMap((c) =>
+          SIZES.filter((size) => c.sizes.includes(size)).map((size) => ({
+            optionValues: [...(multi ? [{ optionName: "Color", name: c.color.name }] : []), { optionName: "Size", name: size }],
+            ...(multi ? { file: file(c) } : {}),
+            sku: skuFor(p.design, size, c.color.code),
+            price: PRICE,
+            taxable: true,
+            inventoryPolicy: "DENY",
+            inventoryItem: {
+              tracked: true,
+              requiresShipping: true,
+              ...(t.weight ? { measurement: { weight: t.weight } } : {}),
+            },
+            inventoryQuantities: [{ locationId, name: "available", quantity: 9999 }],
+          })),
+        ).map((v, i) => ({ position: i + 1, ...v })),
       },
     },
   );

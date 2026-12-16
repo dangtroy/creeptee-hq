@@ -1,6 +1,13 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { BACKGROUNDS, type TeeColor } from "@/lib/colors";
+
+type Mockup = { color: TeeColor; resourceUrl: string; preview: string };
+type Palette = { colors: TeeColor[]; defaultColor: string; live: boolean; error?: string };
+type Look = { colors: string[]; background: string };
+const lookKey = (l: Look) => `${l.colors.map((c) => c.toLowerCase()).join(",")}|${l.background}`;
+const DEFAULTS_KEY = "np-look";
 
 type Copy = { description: string; seoTitle: string; seoDescription: string; tags: string[]; alt: string };
 type Prepared = {
@@ -10,8 +17,8 @@ type Prepared = {
   skuExample: string;
   artUrl: string;
   artSize: { width: number; height: number };
-  mockupResourceUrl: string;
-  mockupPreview: string;
+  background: string;
+  mockups: Mockup[];
   copy: Copy;
   aiCopy: boolean;
   copywriter: boolean;
@@ -23,6 +30,7 @@ type Created = {
   design: string;
   printify: { id: string; url: string; template: string };
   shopify: { id: string; handle: string; admin: string };
+  colors: string[];
   collections: string[];
   warnings: string[];
 };
@@ -52,6 +60,13 @@ type Item = {
   error?: string;
   partial?: { id: string; url: string };
   invalid?: boolean;
+  /** Shirt colors and background picked in review; the mockups in `built` match `builtKey`. */
+  look: Look;
+  built?: Mockup[];
+  builtKey?: string;
+  view?: string;
+  rebuilding?: boolean;
+  showColors?: boolean;
 };
 
 const MAX_BYTES = 20 * 1024 * 1024;
@@ -98,6 +113,33 @@ export default function NewProductForm() {
   const [running, setRunning] = useState(false);
   const [copywriter, setCopywriter] = useState<boolean | null>(null);
   const [open, setOpen] = useState<string | null>(null);
+  const [palette, setPalette] = useState<Palette | null>(null);
+  const [look, setLookState] = useState<Look>({ colors: ["Black"], background: "art" });
+  const lookRef = useRef(look);
+  const setLook = (l: Look) => {
+    lookRef.current = l;
+    setLookState(l);
+    try {
+      localStorage.setItem(DEFAULTS_KEY, JSON.stringify(l));
+    } catch {}
+  };
+  useEffect(() => {
+    // Last-used colors and background come back with the color list, so the picker never flickers.
+    const restore = () => {
+      try {
+        const saved = JSON.parse(localStorage.getItem(DEFAULTS_KEY) || "null");
+        if (saved?.colors?.length && saved.background) {
+          lookRef.current = saved;
+          setLookState(saved);
+        }
+      } catch {}
+    };
+    fetch("/api/new-product/colors")
+      .then((r) => r.json())
+      .then((p: Palette) => setPalette(p))
+      .catch(() => setPalette({ colors: [], defaultColor: "Black", live: false, error: "Couldn't load colors" }))
+      .finally(restore);
+  }, []);
   const inputRef = useRef<HTMLInputElement>(null);
   const itemsRef = useRef<Item[]>([]);
   useEffect(() => {
@@ -132,9 +174,26 @@ export default function NewProductForm() {
 
       patch(item.key, { status: "building" });
       const title = itemsRef.current.find((i) => i.key === item.key)?.title || item.title;
-      const p = await post<Prepared>("/api/new-product/prepare", item.drive ? { driveFileId: item.drive.id, captionId: item.drive.captionId, title } : { resourceUrl, title });
+      const cur = itemsRef.current.find((i) => i.key === item.key) || item;
+      const p = await post<Prepared>("/api/new-product/prepare", {
+        ...(item.drive ? { driveFileId: item.drive.id, captionId: item.drive.captionId } : { resourceUrl }),
+        title,
+        colors: cur.look.colors,
+        background: cur.look.background,
+      });
       setCopywriter(p.copywriter);
-      patch(item.key, { status: "ready", prep: p, title: p.title.replace(/\s+Tee$/i, ""), copy: p.copy, tags: p.copy.tags.join(", ") });
+      const built: Look = { colors: p.mockups.map((m) => m.color.name), background: p.background };
+      patch(item.key, {
+        status: "ready",
+        prep: p,
+        title: p.title.replace(/\s+Tee$/i, ""),
+        copy: p.copy,
+        tags: p.copy.tags.join(", "),
+        look: built,
+        built: p.mockups,
+        builtKey: lookKey(built),
+        view: p.mockups[0]?.color.name,
+      });
     } catch (e) {
       patch(item.key, { status: "failed", error: e instanceof Error ? e.message : String(e) });
     }
@@ -148,11 +207,43 @@ export default function NewProductForm() {
     await Promise.all(Array.from({ length: Math.min(PREPARE_AT_ONCE, queue.length) }, worker));
   }
 
+  async function rebuild(key: string) {
+    const it = itemsRef.current.find((i) => i.key === key);
+    if (!it?.prep) return;
+    patch(key, { rebuilding: true, error: undefined });
+    try {
+      const r = await post<{ background: string; mockups: Mockup[] }>("/api/new-product/mockups", {
+        title: it.title,
+        artUrl: it.prep.artUrl,
+        colors: it.look.colors,
+        background: it.look.background,
+      });
+      const built: Look = { colors: r.mockups.map((m) => m.color.name), background: r.background };
+      const now = itemsRef.current.find((i) => i.key === key);
+      // If the picks changed again while this was building, keep them (the card will ask for another rebuild).
+      const same = now && lookKey(now.look) === lookKey(it.look);
+      patch(key, { rebuilding: false, built: r.mockups, builtKey: lookKey(built), ...(same ? { look: built } : {}), view: r.mockups[0]?.color.name });
+    } catch (e) {
+      patch(key, { rebuilding: false, error: e instanceof Error ? e.message : String(e) });
+    }
+  }
+
+  function applyLookToAll() {
+    const l = lookRef.current;
+    const keys = itemsRef.current.filter((i) => i.status === "ready" || i.status === "failed").map((i) => i.key);
+    setItems((list) => {
+      const next = list.map((i) => (keys.includes(i.key) ? { ...i, look: { ...l } } : i));
+      itemsRef.current = next;
+      return next;
+    });
+    keys.forEach((k) => itemsRef.current.find((i) => i.key === k)?.prep && rebuild(k));
+  }
+
   function addFiles(files: FileList | File[]) {
     const fresh: Item[] = [];
     const bad: Item[] = [];
     for (const file of Array.from(files)) {
-      const base: Item = { key: `${file.name}-${file.size}-${Math.random().toString(36).slice(2, 7)}`, file, source: file.name, title: titleFromFile(file.name), status: "queued", tags: "", allowDup: false, skip: false };
+      const base: Item = { key: `${file.name}-${file.size}-${Math.random().toString(36).slice(2, 7)}`, file, source: file.name, title: titleFromFile(file.name), status: "queued", tags: "", allowDup: false, skip: false, look: { ...lookRef.current } };
       if (!/^image\/(png|jpeg|webp)$/.test(file.type)) bad.push({ ...base, status: "failed", invalid: true, error: "Not a PNG, JPG or WebP." });
       else if (file.size > MAX_BYTES) bad.push({ ...base, status: "failed", invalid: true, error: "Over 20 MB, Shopify's limit. Export the PNG a little smaller." });
       else fresh.push(base);
@@ -175,6 +266,7 @@ export default function NewProductForm() {
       tags: "",
       allowDup: false,
       skip: false,
+      look: { ...lookRef.current },
     }));
     setItems((list) => {
       const next = [...list, ...fresh];
@@ -186,7 +278,7 @@ export default function NewProductForm() {
 
   async function createAll() {
     setRunning(true);
-    const todo = itemsRef.current.filter((i) => i.status === "ready" && !i.skip && (!i.prep?.clashes.length || i.allowDup));
+    const todo = itemsRef.current.filter(canCreate);
     for (const item of todo) {
       const cur = itemsRef.current.find((i) => i.key === item.key)!;
       if (!cur.prep || !cur.copy) continue;
@@ -195,7 +287,7 @@ export default function NewProductForm() {
         const r = await post<Created>("/api/new-product/create", {
           title: cur.title,
           artUrl: cur.prep.artUrl,
-          mockupResourceUrl: cur.prep.mockupResourceUrl,
+          mockups: (cur.built || []).map((m) => ({ name: m.color.name, resourceUrl: m.resourceUrl })),
           ...cur.copy,
           tags: cur.tags.split(",").map((t) => t.trim()).filter(Boolean),
           allowDuplicate: cur.allowDup,
@@ -213,11 +305,32 @@ export default function NewProductForm() {
   }
 
   const counts = items.reduce<Record<string, number>>((c, i) => ((c[i.status] = (c[i.status] || 0) + 1), c), {});
-  const readyCount = items.filter((i) => i.status === "ready" && !i.skip && (!i.prep?.clashes.length || i.allowDup)).length;
+  const readyCount = items.filter(canCreate).length;
+  const stale = items.filter((i) => i.status === "ready" && !i.skip && (i.rebuilding || lookKey(i.look) !== i.builtKey)).length;
   const busy = items.some((i) => i.status === "uploading" || i.status === "building" || i.status === "queued");
+  const colorsOf = (names: string[]) => names.map((n) => palette?.colors.find((c) => c.name === n) || { name: n, hex: "#8c8a86", code: "" });
 
   return (
     <>
+      <section className="panel np-look">
+        <div className="ph">
+          <h2>Shirt colors &amp; background</h2>
+          <span className="meta">{palette?.live ? "Comfort Colors 1717 · from Printify" : palette ? "Printify not reachable · preview list" : "Loading colors…"}</span>
+        </div>
+        <LookPicker palette={palette} look={look} onChange={setLook} />
+        <span className="note">
+          New designs start with these. Each design can change them below before anything is created.
+          {items.some((i) => i.prep) && (
+            <>
+              {" "}
+              <button className="np-link" onClick={applyLookToAll} disabled={running}>
+                Apply to every design in the batch
+              </button>
+            </>
+          )}
+        </span>
+      </section>
+
       <div
         className={`panel np-drop${drag ? " on" : ""}`}
         onDragOver={(e) => {
@@ -270,14 +383,33 @@ export default function NewProductForm() {
             {items.map((it) => {
               const clash = it.prep?.clashes.length ? it.prep.clashes.map((c) => c.title).join(", ") : null;
               const editable = it.status === "ready" || it.status === "failed";
+              const shown = it.built?.find((m) => m.color.name === it.view) || it.built?.[0];
+              const isStale = Boolean(it.prep) && lookKey(it.look) !== it.builtKey;
               return (
                 <article key={it.key} className={`np-card ${it.status}${it.skip ? " skipped" : ""}`}>
-                  <div className="np-thumb">
-                    {it.prep ? (
-                      // eslint-disable-next-line @next/next/no-img-element -- generated preview
-                      <img src={it.prep.mockupPreview} alt={it.copy?.alt || it.title} />
-                    ) : (
-                      <span>{LABEL[it.status]}…</span>
+                  <div className="np-thumbcol">
+                    <div className={`np-thumb${it.rebuilding ? " dim" : ""}`}>
+                      {shown ? (
+                        // eslint-disable-next-line @next/next/no-img-element -- generated preview
+                        <img src={shown.preview} alt={`${it.copy?.alt || it.title} (${shown.color.name})`} />
+                      ) : (
+                        <span>{LABEL[it.status]}…</span>
+                      )}
+                    </div>
+                    {(it.built?.length || 0) > 1 && (
+                      <div className="np-dots" role="group" aria-label="Show mockup for color">
+                        {it.built!.map((m) => (
+                          <button
+                            key={m.color.name}
+                            className={`np-sw sm${m.color.name === shown?.color.name ? " on" : ""}`}
+                            style={{ background: m.color.hex }}
+                            title={m.color.name}
+                            aria-label={`Show ${m.color.name}`}
+                            aria-pressed={m.color.name === shown?.color.name}
+                            onClick={() => patch(it.key, { view: m.color.name })}
+                          />
+                        ))}
+                      </div>
                     )}
                   </div>
                   <div className="np-body">
@@ -318,6 +450,7 @@ export default function NewProductForm() {
                         </a>
                       </div>
                     )}
+                    {it.created && it.created.colors.length > 1 && <span className="np-sub">{it.created.colors.join(", ")}</span>}
                     {it.created?.warnings.map((w) => (
                       <p key={w} className="err">
                         {w}
@@ -326,6 +459,24 @@ export default function NewProductForm() {
 
                     {it.status === "ready" && it.copy && (
                       <>
+                        <div className="np-look-row">
+                          <button className="np-chips" onClick={() => patch(it.key, { showColors: !it.showColors })} disabled={running} aria-expanded={Boolean(it.showColors)}>
+                            {colorsOf(it.look.colors).map((c) => (
+                              <i key={c.name} className="np-sw sm" style={{ background: c.hex }} title={c.name} />
+                            ))}
+                            <span>
+                              {it.look.colors.length === 1 ? it.look.colors[0] : `${it.look.colors.length} colors`} · {bgLabel(it.look.background)}
+                            </span>
+                          </button>
+                        </div>
+                        {it.showColors && (
+                          <LookPicker palette={palette} look={it.look} onChange={(l) => patch(it.key, { look: l })} compact />
+                        )}
+                        {isStale && (
+                          <button className="btn np-rebuild" onClick={() => rebuild(it.key)} disabled={it.rebuilding || running}>
+                            {it.rebuilding ? "Building mockups…" : "Rebuild mockups"}
+                          </button>
+                        )}
                         <textarea aria-label="Tags" className="np-tags" rows={2} placeholder="Tags, comma separated" value={it.tags} disabled={running} onChange={(e) => patch(it.key, { tags: e.target.value })} />
                         <span className="np-sub np-lands">Lands in: {landsIn(it.tags, it.prep?.collectionRules || []).join(", ")}</span>
                         <button className="np-link" onClick={() => setOpen(open === it.key ? null : it.key)} disabled={running}>
@@ -333,10 +484,14 @@ export default function NewProductForm() {
                         </button>
                         {open === it.key && (
                           <div className="np-fields">
+                            <label className="lbl">SEO title</label>
+                            <input value={it.copy.seoTitle} onChange={(e) => patch(it.key, { copy: { ...it.copy!, seoTitle: e.target.value } })} />
                             <label className="lbl">Description</label>
                             <textarea rows={3} value={it.copy.description} onChange={(e) => patch(it.key, { copy: { ...it.copy!, description: e.target.value } })} />
                             <label className="lbl">SEO description</label>
                             <textarea rows={2} value={it.copy.seoDescription} onChange={(e) => patch(it.key, { copy: { ...it.copy!, seoDescription: e.target.value } })} />
+                            <label className="lbl">Image alt text</label>
+                            <input value={it.copy.alt} onChange={(e) => patch(it.key, { copy: { ...it.copy!, alt: e.target.value } })} />
                           </div>
                         )}
                         <label className="np-check">
@@ -370,11 +525,69 @@ export default function NewProductForm() {
             <button className="btn" onClick={() => setItems((l) => l.filter((i) => i.status !== "done"))} disabled={running || !counts.done}>
               Clear created
             </button>
-            <span className="note">Each one becomes a Printify product (saved, not published) and a Shopify draft at $32, SM–4XL.</span>
+            <span className="note">
+              {stale ? `${stale} design${stale === 1 ? " needs its" : "s need their"} mockups rebuilt first. ` : ""}Each one becomes a Printify product (saved, not published) with the picked colors, and a Shopify draft at $32, SM–4XL.
+            </span>
           </div>
         </section>
       )}
     </>
+  );
+}
+
+function canCreate(i: Item): boolean {
+  return i.status === "ready" && !i.skip && (!i.prep?.clashes.length || i.allowDup) && !i.rebuilding && Boolean(i.built?.length) && lookKey(i.look) === i.builtKey;
+}
+
+function bgLabel(bg: string): string {
+  return BACKGROUNDS.find((b) => b.value === bg)?.label || bg;
+}
+
+/** Shirt colors (multi-select, first pick = featured image) and the mockup background. */
+function LookPicker({ palette, look, onChange, compact }: { palette: Palette | null; look: Look; onChange: (l: Look) => void; compact?: boolean }) {
+  const [q, setQ] = useState("");
+  const colors = palette?.colors || [];
+  const picked = new Set(look.colors.map((c) => c.toLowerCase()));
+  const shown = q ? colors.filter((c) => c.name.toLowerCase().includes(q.toLowerCase())) : colors;
+  const toggle = (name: string) => {
+    const on = picked.has(name.toLowerCase());
+    const next = on ? look.colors.filter((c) => c.toLowerCase() !== name.toLowerCase()) : [...look.colors, name];
+    if (next.length) onChange({ ...look, colors: next });
+  };
+  const custom = !BACKGROUNDS.some((b) => b.value === look.background);
+  return (
+    <div className={`np-picker${compact ? " compact" : ""}`}>
+      <div className="np-swatches" role="group" aria-label="Shirt colors">
+        {colors.length > 16 && <input className="np-q" aria-label="Find a color" placeholder="Find" value={q} onChange={(e) => setQ(e.target.value)} />}
+        {!palette && <span className="note">Loading…</span>}
+        {shown.map((c) => {
+          const on = picked.has(c.name.toLowerCase());
+          return (
+            <button
+              key={c.name}
+              className={`np-sw${on ? " on" : ""}`}
+              style={{ background: c.hex }}
+              title={c.name}
+              aria-label={c.name}
+              aria-pressed={on}
+              onClick={() => toggle(c.name)}
+            />
+          );
+        })}
+      </div>
+      <div className="np-look-row">
+        <span className="np-sub np-picked">{look.colors.join(", ")}</span>
+        <select aria-label="Mockup background" value={custom ? "custom" : look.background} onChange={(e) => onChange({ ...look, background: e.target.value === "custom" ? "#d9d4cc" : e.target.value })}>
+          {BACKGROUNDS.map((b) => (
+            <option key={b.value} value={b.value}>
+              {b.label}
+            </option>
+          ))}
+          <option value="custom">Custom color</option>
+        </select>
+        {custom && <input type="color" aria-label="Background color" value={look.background} onChange={(e) => onChange({ ...look, background: e.target.value })} />}
+      </div>
+    </div>
   );
 }
 

@@ -1,5 +1,6 @@
 import { trimArt } from "@/lib/mockup";
-import { createProduct, printifyEditUrl, printifyTemplate, uploadArt } from "@/lib/printify-write";
+import { pickColors } from "@/lib/new-product";
+import { createProduct, printifyEditUrl, printifyTemplate, uploadArt, variantsFor } from "@/lib/printify-write";
 import { adminUrl, createDraftProduct, designKey, findClashes, handleFor, shopifyTemplate, skuFor } from "@/lib/shopify-write";
 
 export const maxDuration = 180;
@@ -32,6 +33,13 @@ export async function POST(request: Request) {
       }),
     ]);
 
+    // Colors come from the review step, each with the mockup built for it. Names are checked against Printify's list.
+    const sent: { name: string; resourceUrl: string }[] = Array.isArray(b.mockups) ? b.mockups : [];
+    const mockupFor = new Map(sent.map((m) => [String(m.name).toLowerCase(), String(m.resourceUrl || "")]));
+    const colors = pickColors(sent.map((m) => m.name), pt.colors, pt.defaultColor).filter((c) => mockupFor.get(c.name.toLowerCase()));
+    if (!colors.length) return Response.json({ error: "No shirt colors with a mockup. Pick colors and rebuild the mockups." }, { status: 400 });
+    const { variants, missing } = variantsFor(pt, colors);
+
     // Printify gets the trimmed print file at full resolution; the pixels themselves are untouched.
     const art = await trimArt(raw);
     const upload = await uploadArt(`${handle}.png`, art.png);
@@ -42,7 +50,8 @@ export async function POST(request: Request) {
       imageId: upload.id,
       imageW: upload.width || art.width,
       imageH: upload.height || art.height,
-      skuFor: (size) => skuFor(design, size),
+      variants,
+      skuFor: (color, size) => skuFor(design, size, color.code),
     });
     done.printify = { id: p.id, url: printifyEditUrl(pt.shopId, p.id) };
 
@@ -56,7 +65,9 @@ export async function POST(request: Request) {
         seoTitle: String(b.seoTitle || ""),
         seoDescription: String(b.seoDescription || ""),
         tags,
-        mockupResourceUrl: String(b.mockupResourceUrl),
+        colors: colors
+          .map((color) => ({ color, mockupResourceUrl: mockupFor.get(color.name.toLowerCase())!, sizes: variants.filter((v) => v.color.name === color.name).map((v) => v.size) }))
+          .filter((c) => c.sizes.length),
         mockupAlt: String(b.alt || `${title} by CREEPTEE`),
         driveFileId: b.driveFileId ? String(b.driveFileId) : undefined,
       },
@@ -65,13 +76,15 @@ export async function POST(request: Request) {
 
     const warnings: string[] = [];
     if (product.note) warnings.push(product.note);
-    if (p.skuMismatches.length) warnings.push(`Printify didn't take the CREEP- SKUs through its API. Open the Printify product → Pricing → SKU → Edit, set each size to CREEP-${design}-TEE-BLK-[SIZE], then Save as draft (don't publish), or orders won't import.`);
+    if (missing.length) warnings.push(`Printify doesn't offer ${missing.join(", ")}, so those were left out on both sides.`);
+    if (p.skuMismatches.length) warnings.push(`Printify didn't take the CREEP- SKUs through its API. Open the Printify product → Pricing → SKU → Edit, set each variant to CREEP-${design}-TEE-[COLOR]-[SIZE] (${colors.map((c) => `${c.name} ${c.code}`).join(", ")}), then Save as draft (don't publish), or orders won't import.`);
 
     return Response.json({
       ok: true,
       design,
       printify: { ...done.printify, template: pt.title },
       shopify: { id: product.id, handle: product.handle, admin: adminUrl(product.id) },
+      colors: colors.map((c) => c.name),
       collections: st.collections.map((c) => c.title),
       warnings,
     });

@@ -1,6 +1,8 @@
 import { collectionRules, defaultCopy, writeCopy } from "@/lib/copy";
 import { captionText, downloadFile } from "@/lib/drive";
-import { buildMockup, preview, trimArt } from "@/lib/mockup";
+import { isBackground } from "@/lib/colors";
+import { preview, trimArt } from "@/lib/mockup";
+import { availableColors, makeMockups, pickColors } from "@/lib/new-product";
 import { createFileAndWait, designKey, findClashes, handleFor, skuFor, uploadBuffer } from "@/lib/shopify-write";
 
 export const maxDuration = 120;
@@ -9,7 +11,8 @@ export const maxDuration = 120;
 // Nothing is created in Printify or as a product yet.
 export async function POST(request: Request) {
   try {
-    const { resourceUrl, title, driveFileId, captionId } = await request.json();
+    const { resourceUrl, title, driveFileId, captionId, colors: colorNames, background: bg } = await request.json();
+    const background = isBackground(bg) ? bg : "art";
     let notes = "";
     const name = String(title || "").trim().replace(/\s+tee$/i, "") + " Tee";
     const alt = `${name} – print file`;
@@ -32,11 +35,12 @@ export async function POST(request: Request) {
     const trimmed = await trimArt(raw);
 
     const handle = handleFor(name);
-    const mockup = await buildMockup(trimmed.png);
+    const list = await availableColors();
+    const colors = pickColors(colorNames, list.colors, list.defaultColor);
     let copyError = "";
-    const [art, mockupResourceUrl, clashes, copy, rules] = await Promise.all([
+    const [art, mockups, clashes, copy, rules] = await Promise.all([
       artReady,
-      uploadBuffer(`${handle}_mockup_bg.png`, "image/png", mockup),
+      makeMockups(trimmed.png, handle, colors, background),
       findClashes(handle, designKey(name)),
       writeCopy(name, await preview(trimmed.png, 1024), notes).catch((e) => {
         copyError = e instanceof Error ? e.message : String(e);
@@ -55,11 +59,11 @@ export async function POST(request: Request) {
       title: name,
       handle,
       design,
-      skuExample: skuFor(design, "LG"),
+      skuExample: skuFor(design, "LG", colors[0].code),
       artUrl: art.url,
       artSize: { width: trimmed.width, height: trimmed.height },
-      mockupResourceUrl,
-      mockupPreview: `data:image/jpeg;base64,${(await preview(mockup, 720)).toString("base64")}`,
+      background,
+      mockups,
       copy: copy || defaultCopy(name),
       aiCopy: Boolean(copy),
       copywriter: Boolean(process.env.ANTHROPIC_API_KEY),

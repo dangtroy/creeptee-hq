@@ -169,3 +169,26 @@ td.name { max-width: 300px; overflow: hidden; text-overflow: ellipsis; white-spa
 .np-body .np-tags { font: inherit; font-size: 12px; font-weight: 400; resize: vertical; line-height: 1.4; color: inherit; padding: 6px 8px; border: 1px solid var(--line); background: var(--bg); border-radius: 0; width: 100%; }
 .np-body .np-tags:focus { border-color: var(--ink); outline: none; }
 .np-lands { white-space: normal; }
+
+/* Shirt colors + background */
+.np-look { gap: 10px; }
+.np-picker { display: grid; gap: 8px; }
+.np-picker.compact { border: 1px solid var(--line); padding: 8px; background: var(--bg); }
+.np-swatches { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.np-sw { width: 22px; height: 22px; border-radius: 50%; border: 1px solid rgba(242, 239, 232, .28); padding: 0; cursor: pointer; position: relative; flex: none; }
+.np-sw.on { box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--ink); }
+.np-sw.sm { width: 14px; height: 14px; display: inline-block; }
+.np-sw.sm.on { box-shadow: 0 0 0 1px var(--bg), 0 0 0 2px var(--ink); }
+.np-picker.compact .np-sw:not(.sm) { width: 18px; height: 18px; }
+.np-q { font: inherit; font-size: 12px; color: inherit; padding: 3px 6px; border: 1px solid var(--line); background: var(--bg); width: 80px; }
+.np-look-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; min-width: 0; }
+.np-look-row select { font: inherit; font-size: 12px; color: inherit; padding: 4px 6px; border: 1px solid var(--line); background: var(--bg); border-radius: 0; }
+.np-look-row input[type="color"] { width: 28px; height: 24px; padding: 0; border: 1px solid var(--line); background: none; }
+.np-picked { flex: 1 1 120px; white-space: normal; }
+.np-chips { display: flex; gap: 4px; align-items: center; background: none; border: 1px solid var(--line); color: inherit; font: inherit; font-size: 12px; padding: 3px 7px; cursor: pointer; min-width: 0; max-width: 100%; }
+.np-chips span { margin-left: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.np-chips:hover { border-color: var(--ink); }
+.np-thumbcol { display: grid; gap: 6px; }
+.np-thumb.dim img { opacity: .4; }
+.np-dots { display: flex; flex-wrap: wrap; gap: 5px; }
+.np-rebuild { justify-self: start; }

@@ -13,16 +13,18 @@ const H = 2500;
 
 // Each product type has its blank photo (a cutout on the 2000x2500 canvas) and the print box on it.
 // Tee: measured from the catalog mockups, ~790px wide (14" print), top edge ~3.5" below the collar seam.
-// Hoodie: Lane Seven LS14001 ghost photo from Printify, scaled so the garment fills the canvas width.
+// Hoodie: Lane Seven LS14001 ghost photo from Printify, framed close (sleeve ends just touch the edges)
+// so the body and the print read bigger; the print box scales with the photo, so proportions stay true.
 // Its print box is Printify's front area for this blank (14" x 9.33", 4200x2799 at 300dpi) above the
 // pocket, so tall art prints shorter than on the tee, exactly as Printify will print it.
 type Blank = { file: string; print: { centerX: number; top: number; maxW: number; maxH: number }; L0: number; label: number };
 const BLANKS: Record<Kind, Blank> = {
   // L0 = typical fabric brightness of the black photo; label = brightness above which pixels keep their own color (neck label).
   tee: { file: "cc1717", print: { centerX: 1002, top: 650, maxW: 790, maxH: 1000 }, L0: 25, label: 70 },
-  hoodie: { file: "ls14001", print: { centerX: 999, top: 1046, maxW: 705, maxH: 466 }, L0: 41, label: 999 },
+  hoodie: { file: "ls14001", print: { centerX: 999, top: 1025, maxW: 776, maxH: 513 }, L0: 41, label: 999 },
 };
 
+const TEE_PRINT = BLANKS.tee.print;
 const BASE = [27, 26, 24]; // charcoal
 const GHOST = [75, 70, 62]; // the color full-white art reaches in the darkened backdrop
 const BG_ART_SCALE = 3.3; // backdrop art width relative to the printed art width
@@ -197,7 +199,8 @@ export async function buildMockups(trimmed: Buffer, colors: (TeeColor | null)[],
   const ph = Math.max(1, Math.round(ah * scale));
   const [printed, backdrop, shadow] = await Promise.all([
     sharp(trimmed).resize(pw, ph, { kernel: "lanczos3" }).png({ compressionLevel: 0 }).toBuffer(),
-    background === "art" ? buildBackdrop(trimmed, Math.round(pw * BG_ART_SCALE), w, h) : Promise.resolve(solid(background, w, h)),
+    // The backdrop is sized from the tee's print box for every product type, so it looks the same behind a hoodie.
+    background === "art" ? buildBackdrop(trimmed, Math.round(aw * Math.min((TEE_PRINT.maxW * s) / aw, (TEE_PRINT.maxH * s) / ah) * BG_ART_SCALE), w, h) : Promise.resolve(solid(background, w, h)),
     // On a plain background a soft shadow keeps a light shirt from melting into it (white tee on white).
     background === "art" ? Promise.resolve(null) : shirtShadow(s, k),
   ]);

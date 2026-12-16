@@ -4,6 +4,7 @@ import { isBackground } from "@/lib/colors";
 import { mockupArt, preview } from "@/lib/mockup";
 import { availableColors, pickColors, previewMockups, seedArt } from "@/lib/new-product";
 import { createFileAndWait, designKey, findClashes, handleFor, skuFor, uploadBuffer } from "@/lib/shopify-write";
+import { bareTitle, isKind, SPECS, type Kind } from "@/lib/kinds";
 
 export const maxDuration = 120;
 
@@ -11,16 +12,23 @@ export const maxDuration = 120;
 // Nothing is created in Printify or as a product yet; full-size mockups are made on Create.
 export async function POST(request: Request) {
   try {
-    const { resourceUrl, title, driveFileId, captionId, colors: colorNames, background: bg } = await request.json();
+    const { resourceUrl, artUrl, title, driveFileId, captionId, colors: colorNames, background: bg, kind: k } = await request.json();
+    const kind: Kind = isKind(k) ? k : "tee";
     const background = isBackground(bg) ? bg : "art";
     let notes = "";
-    const name = String(title || "").trim().replace(/\s+tee$/i, "") + " Tee";
+    const name = `${bareTitle(String(title || ""))} ${SPECS[kind].noun}`;
     const alt = `${name} – print file`;
 
     // Drive files go straight from Drive into the mockup step; saving the print file to Shopify Files runs alongside.
     let raw: Buffer;
     let artReady: Promise<{ url: string }>;
-    if (driveFileId) {
+    if (/^https:\/\/cdn\.shopify\.com\//.test(String(artUrl || ""))) {
+      // Already saved to Shopify Files (switching a design between tee and hoodie): reuse it.
+      const r = await fetch(String(artUrl));
+      if (!r.ok) return Response.json({ error: `Couldn't re-read the print file (${r.status}). Add the design again.` }, { status: 400 });
+      raw = Buffer.from(await r.arrayBuffer());
+      artReady = Promise.resolve({ url: String(artUrl) });
+    } else if (driveFileId) {
       const [f, caption] = await Promise.all([downloadFile(String(driveFileId)), captionId ? captionText(String(captionId)).catch(() => "") : Promise.resolve("")]);
       if (!/^image\/(png|jpeg|webp)$/.test(f.mimeType)) return Response.json({ error: "That Drive file isn't a PNG, JPG or WebP." }, { status: 400 });
       if (f.bytes.length > 20 * 1024 * 1024) return Response.json({ error: "That file is over 20 MB, Shopify's limit." }, { status: 400 });
@@ -34,15 +42,15 @@ export async function POST(request: Request) {
     }
     const trimmed = await mockupArt(raw);
 
-    const handle = handleFor(name);
-    const list = await availableColors();
+    const handle = handleFor(name, kind);
+    const list = await availableColors(false, kind);
     const colors = pickColors(colorNames, list.colors, list.defaultColor);
     let copyError = "";
     const [art, mockups, clashes, copy, rules] = await Promise.all([
       artReady,
-      previewMockups(trimmed.png, colors, background),
-      findClashes(handle, designKey(name)),
-      writeCopy(name, await preview(trimmed.png, 1024), notes).catch((e) => {
+      previewMockups(trimmed.png, colors, background, kind),
+      findClashes(handle, designKey(name), kind),
+      writeCopy(name, await preview(trimmed.png, 1024), notes, kind).catch((e) => {
         copyError = e instanceof Error ? e.message : String(e);
         console.error(`[copywriter] ${copyError}`);
         return null;
@@ -61,12 +69,14 @@ export async function POST(request: Request) {
       title: name,
       handle,
       design,
-      skuExample: skuFor(design, "LG", colors[0].code),
+      kind,
+      price: SPECS[kind].price(),
+      skuExample: skuFor(design, "LG", colors[0].code, kind),
       artUrl: art.url,
       artSize: { width: trimmed.width, height: trimmed.height },
       background,
       mockups,
-      copy: copy || defaultCopy(name),
+      copy: copy || defaultCopy(name, kind),
       aiCopy: Boolean(copy),
       copywriter: Boolean(process.env.ANTHROPIC_API_KEY),
       clashes,

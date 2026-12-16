@@ -1,4 +1,5 @@
 import { gql } from "./shopify";
+import { bareTitle as bare, SPECS, type Kind } from "./kinds";
 
 // Optional AI copywriter for new products. Uses the Claude API when ANTHROPIC_API_KEY is set;
 // without it the form just starts from plain defaults you fill in yourself.
@@ -10,16 +11,16 @@ export type ProductCopy = {
   alt: string;
 };
 
-const bare = (title: string) => title.trim().replace(/\s+tee$/i, "");
 
-export function defaultCopy(title: string): ProductCopy {
+export function defaultCopy(title: string, kind: Kind = "tee"): ProductCopy {
   const t = bare(title);
+  const k = SPECS[kind];
   return {
     description: "",
-    seoTitle: `${t} Tee | CREEPTEE`,
+    seoTitle: `${t} ${k.noun} | CREEPTEE`,
     seoDescription: "",
     tags: [],
-    alt: `${t} graphic on black t-shirt – ${t} Tee by CREEPTEE`,
+    alt: `${t} graphic on black ${k.garment} – ${t} ${k.noun} by CREEPTEE`,
   };
 }
 
@@ -76,7 +77,9 @@ export function landsIn(tags: string[], rules: CollectionRule[]): string[] {
 
 const PREFIXES = /^(subject|theme|style|occasion):[a-z0-9-]+$/;
 
-export async function writeCopy(title: string, artJpeg: Buffer, notes = ""): Promise<ProductCopy | null> {
+export async function writeCopy(title: string, artJpeg: Buffer, notes = "", kind: Kind = "tee"): Promise<ProductCopy | null> {
+  const k = SPECS[kind];
+  const short = k.blank.replace(/, sizes .*$/, "");
   const key = process.env.ANTHROPIC_API_KEY;
   if (!key) return null;
   const [vocab, rules] = await Promise.all([tagVocabulary(), collectionRules()]);
@@ -84,7 +87,7 @@ export async function writeCopy(title: string, artJpeg: Buffer, notes = ""): Pro
 
   const ask = `${BRIEF}
 
-Look at the attached artwork for the tee titled "${title}". Describe only what is actually in the art.${notes ? `\n\nThe designer's social caption for this design, for tone and context only (don't copy it, ignore its hashtags):\n"""${notes.slice(0, 1500)}"""` : ""}
+${kind === "tee" ? "" : `THIS PRODUCT IS A ${k.noun.toUpperCase()}, not a tee: a black ${k.blank}, $${k.price().replace(/\.00$/, "")}. Write "${k.noun}" wherever the examples say "Tee".\n\n`}Look at the attached artwork for the ${k.garment} titled "${title}". Describe only what is actually in the art.${notes ? `\n\nThe designer's social caption for this design, for tone and context only (don't copy it, ignore its hashtags):\n"""${notes.slice(0, 1500)}"""` : ""}
 
 TAGS. Tags decide which store collections the tee appears in. These collections are filled automatically by tag:
 ${collectionMap}
@@ -96,10 +99,10 @@ Tag the tee so it lands in every collection it genuinely belongs to, and none it
 
 Reply with ONLY a JSON object, no prose and no code fences, with these keys:
 - "description": 1–2 short sentences in the house style: first says plainly what the art shows, second is the one line of personality. Under 30 words total.
-- "seoTitle": under 60 characters, ends with " | CREEPTEE", adds a plain search term (e.g. "Ghost Cat Tee").
-- "seoDescription": 130–155 characters, what the art shows plus "Black Comfort Colors tee, SM to 4XL."
+- "seoTitle": under 60 characters, ends with " | CREEPTEE", adds a plain search term (e.g. "Ghost Cat ${k.noun}").
+- "seoDescription": 130–155 characters, what the art shows plus "Black ${short}, ${k.sizes}."
 - "tags": array of tags as described above.
-- "alt": alt text, "<what the art shows> graphic on black t-shirt – ${bare(title)} Tee by CREEPTEE"`;
+- "alt": alt text, "<what the art shows> graphic on black ${k.garment} – ${bare(title)} ${k.noun} by CREEPTEE"`;
 
   const res = await fetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
@@ -137,7 +140,7 @@ Reply with ONLY a JSON object, no prose and no code fences, with these keys:
       added++;
     }
   }
-  const fallback = defaultCopy(title);
+  const fallback = defaultCopy(title, kind);
   return {
     description: String(out.description || ""),
     seoTitle: String(out.seoTitle || fallback.seoTitle),

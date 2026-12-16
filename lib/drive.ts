@@ -1,4 +1,5 @@
 import { getJson } from "./core";
+import { designKey } from "./shopify-write";
 
 // Client for the Drive bridge (drive-bridge/Code.gs, a Google Apps Script web app running as Troy).
 export type DriveFinal = { id: string; name: string; folder: string; size: number; modified: string; captionId: string | null; url: string };
@@ -25,3 +26,20 @@ export async function downloadFile(id: string): Promise<{ name: string; mimeType
 export async function captionText(id: string): Promise<string> {
   return String((await call({ action: "caption", id })).text || "").trim();
 }
+
+/**
+ * "demonstrate_love_final.png" / "Nobody Gives a Shit Final Colors.png" → design key.
+ * Underscores and dashes become spaces first: "_" counts as a word character, so "\bfinal\b" missed
+ * "love_final" and those files never matched their Shopify product.
+ */
+export function driveKey(name: string): string {
+  return designKey(
+    name
+      .replace(/\.[a-z0-9]+$/i, "")
+      .replace(/[_\-.]+/g, " ")
+      .replace(/\(\d+\)/g, " ")
+      .replace(/\bfinal\b.*$/i, " ")
+      .replace(/\b(print\s*file|master|transparent|v\d+|copy)\b/gi, " "),
+  );
+}
+

@@ -1,7 +1,9 @@
 import { availableColors } from "@/lib/new-product";
+import { isKind } from "@/lib/kinds";
 
-// The shirt colors the picker offers: whatever the Printify print provider has for the CREEPTEE blank.
+// The colors the picker offers: whatever the Printify print provider has for the blank (?kind=tee|hoodie).
 export async function GET(request: Request) {
-  const fresh = new URL(request.url).searchParams.has("fresh");
-  return Response.json(await availableColors(fresh));
+  const q = new URL(request.url).searchParams;
+  const k = q.get("kind");
+  return Response.json(await availableColors(q.has("fresh"), isKind(k) ? k : "tee"));
 }

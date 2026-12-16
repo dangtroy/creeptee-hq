@@ -2,16 +2,24 @@
 
 import { useEffect, useRef, useState } from "react";
 import { BACKGROUNDS, type TeeColor } from "@/lib/colors";
+import { KINDS, SPECS, type Kind } from "@/lib/kinds";
 
 type Mockup = { color: TeeColor; preview: string };
 type Palette = { colors: TeeColor[]; defaultColor: string; live: boolean; error?: string };
 type Look = { colors: string[]; background: string };
 const lookKey = (l: Look) => `${l.colors.map((c) => c.toLowerCase()).join(",")}|${l.background}`;
 const DEFAULTS_KEY = "np-look";
+const KIND_KEY = "np-kind";
+const DRIVE_KEY = "np-drive";
+/** The colors most designs use go first, so the collapsed picker shows them. */
+const FIRST = ["black", "white", "navy", "red"];
+const SHOWN = 4;
 
 type Copy = { description: string; seoTitle: string; seoDescription: string; tags: string[]; alt: string };
 type Prepared = {
   title: string;
+  kind: Kind;
+  price: string;
   handle: string;
   design: string;
   skuExample: string;
@@ -36,13 +44,13 @@ type Created = {
 };
 
 type Status = "queued" | "uploading" | "building" | "ready" | "creating" | "done" | "failed";
-type DriveFinal = { id: string; name: string; folder: string; size: number; modified: string; captionId: string | null; url: string; key: string; made: "file" | "name" | null };
+type DriveFinal = { id: string; name: string; folder: string; size: number; modified: string; captionId: string | null; url: string; key: string; made: "file" | "name" | null; match?: string | null };
 
 /** Which tag-driven collections the current tags land in (T-Shirts and New Arrivals always apply). */
-function landsIn(tagText: string, rules: Prepared["collectionRules"]): string[] {
+function landsIn(tagText: string, rules: Prepared["collectionRules"], kind: Kind): string[] {
   const have = new Set(tagText.split(",").map((t) => t.trim().toLowerCase()).filter(Boolean));
   const hit = rules.filter((r) => (r.all ? r.tags.every((t) => have.has(t.toLowerCase())) : r.tags.some((t) => have.has(t.toLowerCase())))).map((r) => r.title);
-  return ["New Arrivals", "T-Shirts", ...hit.filter((t) => t !== "T-Shirts")];
+  return kind === "tee" ? ["New Arrivals", "T-Shirts", ...hit.filter((t) => t !== "T-Shirts")] : ["New Arrivals", "Hoodies", ...hit.filter((t) => t !== "T-Shirts")];
 }
 type Item = {
   key: string;
@@ -60,6 +68,7 @@ type Item = {
   error?: string;
   partial?: { id: string; url: string };
   invalid?: boolean;
+  kind: Kind;
   /** Shirt colors and background picked in review. `built` holds previews made on `builtBg` (may include colors since unpicked). */
   look: Look;
   built?: Mockup[];
@@ -113,7 +122,16 @@ export default function NewProductForm() {
   const [running, setRunning] = useState(false);
   const [copywriter, setCopywriter] = useState<boolean | null>(null);
   const [open, setOpen] = useState<string | null>(null);
-  const [palette, setPalette] = useState<Palette | null>(null);
+  const [palettes, setPalettes] = useState<Record<Kind, Palette | null>>({ tee: null, hoodie: null });
+  const [kind, setKindState] = useState<Kind>("tee");
+  const kindRef = useRef<Kind>("tee");
+  const setKind = (k: Kind) => {
+    kindRef.current = k;
+    setKindState(k);
+    try {
+      localStorage.setItem(KIND_KEY, k);
+    } catch {}
+  };
   const [look, setLookState] = useState<Look>({ colors: ["Black"], background: "art" });
   const lookRef = useRef(look);
   const setLook = (l: Look) => {
@@ -128,17 +146,25 @@ export default function NewProductForm() {
     const restore = () => {
       try {
         const saved = JSON.parse(localStorage.getItem(DEFAULTS_KEY) || "null");
+        const k = localStorage.getItem(KIND_KEY);
+        if (k === "tee" || k === "hoodie") {
+          kindRef.current = k;
+          setKindState(k);
+        }
         if (saved?.colors?.length && saved.background) {
           lookRef.current = saved;
           setLookState(saved);
         }
       } catch {}
     };
-    fetch("/api/new-product/colors")
-      .then((r) => r.json())
-      .then((p: Palette) => setPalette(p))
-      .catch(() => setPalette({ colors: [], defaultColor: "Black", live: false, error: "Couldn't load colors" }))
-      .finally(restore);
+    Promise.all(
+      KINDS.map((k) =>
+        fetch(`/api/new-product/colors?kind=${k}`)
+          .then((r) => r.json())
+          .then((p: Palette) => setPalettes((all) => ({ ...all, [k]: p })))
+          .catch(() => setPalettes((all) => ({ ...all, [k]: { colors: [], defaultColor: "Black", live: false, error: "Couldn't load colors" } }))),
+      ),
+    ).finally(restore);
   }, []);
   const inputRef = useRef<HTMLInputElement>(null);
   const itemsRef = useRef<Item[]>([]);
@@ -155,9 +181,9 @@ export default function NewProductForm() {
 
   async function prepareOne(item: Item) {
     try {
-      patch(item.key, { status: item.drive ? "building" : "uploading", error: undefined });
+      patch(item.key, { status: item.drive || item.prep ? "building" : "uploading", error: undefined });
       let resourceUrl = "";
-      if (!item.drive) {
+      if (!item.drive && !item.prep) {
         const file = item.file!;
         const target = await post<{ url: string; resourceUrl: string; parameters: { name: string; value: string }[] }>("/api/new-product/stage", {
           filename: file.name,
@@ -176,17 +202,18 @@ export default function NewProductForm() {
       const title = itemsRef.current.find((i) => i.key === item.key)?.title || item.title;
       const cur = itemsRef.current.find((i) => i.key === item.key) || item;
       const p = await post<Prepared>("/api/new-product/prepare", {
-        ...(item.drive ? { driveFileId: item.drive.id, captionId: item.drive.captionId } : { resourceUrl }),
+        ...(cur.prep ? { artUrl: cur.prep.artUrl } : item.drive ? { driveFileId: item.drive.id, captionId: item.drive.captionId } : { resourceUrl }),
         title,
         colors: cur.look.colors,
         background: cur.look.background,
+        kind: cur.kind,
       });
       setCopywriter(p.copywriter);
       const now = itemsRef.current.find((i) => i.key === item.key);
       patch(item.key, {
         status: "ready",
         prep: p,
-        title: p.title.replace(/\s+Tee$/i, ""),
+        title: p.title.replace(/\s+(Tee|Hoodie)$/i, ""),
         copy: p.copy,
         tags: p.copy.tags.join(", "),
         built: p.mockups,
@@ -194,7 +221,8 @@ export default function NewProductForm() {
         view: p.mockups[0]?.color.name,
       });
       // Picks changed while it was building: preview the difference.
-      if (now && lookKey(now.look) !== lookKey({ colors: p.mockups.map((m) => m.color.name), background: p.background })) setTimeout(() => refresh(item.key), 0);
+      if (now && now.kind !== p.kind) setTimeout(() => prepareOne(itemsRef.current.find((i) => i.key === item.key) || now), 0);
+      else if (now && lookKey(now.look) !== lookKey({ colors: p.mockups.map((m) => m.color.name), background: p.background })) setTimeout(() => refresh(item.key), 0);
     } catch (e) {
       patch(item.key, { status: "failed", error: e instanceof Error ? e.message : String(e) });
     }
@@ -229,7 +257,7 @@ export default function NewProductForm() {
     seq.current.set(key, n);
     patch(key, { rebuilding: true, error: undefined });
     try {
-      const r = await post<{ background: string; mockups: Mockup[] }>("/api/new-product/mockups", { artUrl: it.prep.artUrl, colors: need, background: it.look.background });
+      const r = await post<{ background: string; mockups: Mockup[] }>("/api/new-product/mockups", { artUrl: it.prep.artUrl, colors: need, background: it.look.background, kind: it.kind });
       if (seq.current.get(key) !== n) return;
       const cur = itemsRef.current.find((i) => i.key === key);
       const keep = cur && cur.builtBg === r.background ? cur.built || [] : [];
@@ -239,6 +267,17 @@ export default function NewProductForm() {
     } catch (e) {
       if (seq.current.get(key) === n) patch(key, { rebuilding: false, error: e instanceof Error ? e.message : String(e) });
     }
+  }
+
+  function switchKind(key: string, k: Kind) {
+    const it = itemsRef.current.find((i) => i.key === key);
+    if (!it || it.kind === k) return;
+    const pal = palettes[k];
+    const have = new Set((pal?.colors || []).map((c) => c.name.toLowerCase()));
+    const colors = pal ? it.look.colors.filter((c) => have.has(c.toLowerCase())) : it.look.colors;
+    const next = { ...it, kind: k, look: { ...it.look, colors: colors.length ? colors : [pal?.defaultColor || "Black"] }, built: undefined, builtBg: undefined, view: undefined };
+    patch(key, next);
+    if (it.prep && it.status !== "building") prepareOne(next);
   }
 
   function applyLookToAll() {
@@ -256,7 +295,7 @@ export default function NewProductForm() {
     const fresh: Item[] = [];
     const bad: Item[] = [];
     for (const file of Array.from(files)) {
-      const base: Item = { key: `${file.name}-${file.size}-${Math.random().toString(36).slice(2, 7)}`, file, source: file.name, title: titleFromFile(file.name), status: "queued", tags: "", allowDup: false, skip: false, look: { ...lookRef.current } };
+      const base: Item = { key: `${file.name}-${file.size}-${Math.random().toString(36).slice(2, 7)}`, file, source: file.name, title: titleFromFile(file.name), status: "queued", tags: "", allowDup: false, skip: false, look: { ...lookRef.current }, kind: kindRef.current };
       if (!/^image\/(png|jpeg|webp)$/.test(file.type)) bad.push({ ...base, status: "failed", invalid: true, error: "Not a PNG, JPG or WebP." });
       else if (file.size > MAX_BYTES) bad.push({ ...base, status: "failed", invalid: true, error: "Over 20 MB, Shopify's limit. Export the PNG a little smaller." });
       else fresh.push(base);
@@ -280,6 +319,7 @@ export default function NewProductForm() {
       allowDup: false,
       skip: false,
       look: { ...lookRef.current },
+      kind: kindRef.current,
     }));
     setItems((list) => {
       const next = [...list, ...fresh];
@@ -305,6 +345,7 @@ export default function NewProductForm() {
           ...cur.copy,
           tags: cur.tags.split(",").map((t) => t.trim()).filter(Boolean),
           allowDuplicate: cur.allowDup,
+          kind: cur.kind,
           driveFileId: cur.drive?.id,
         });
         patch(cur.key, { status: "done", created: r });
@@ -321,7 +362,8 @@ export default function NewProductForm() {
   const counts = items.reduce<Record<string, number>>((c, i) => ((c[i.status] = (c[i.status] || 0) + 1), c), {});
   const readyCount = items.filter(canCreate).length;
   const busy = items.some((i) => i.status === "uploading" || i.status === "building" || i.status === "queued");
-  const colorsOf = (names: string[]) => names.map((n) => palette?.colors.find((c) => c.name === n) || { name: n, hex: "#8c8a86", code: "" });
+  const colorsOf = (names: string[], k: Kind) => names.map((n) => palettes[k]?.colors.find((c) => c.name === n) || { name: n, hex: "#8c8a86", code: "" });
+  const palette = palettes[kind];
 
   return (
     <>
@@ -360,12 +402,13 @@ export default function NewProductForm() {
 
         <section className="panel np-look">
           <div className="ph">
-            <h2>Shirt colors &amp; background</h2>
-            <span className="meta">{palette?.live ? "Comfort Colors 1717 · from Printify" : palette ? "Printify not reachable · preview list" : "Loading colors…"}</span>
+            <h2>New designs</h2>
+            <KindToggle value={kind} onChange={setKind} />
+            <span className="meta">{palette?.live ? `${SPECS[kind].blankLabel} · from Printify` : palette ? "Printify not reachable · preview list" : "Loading colors…"}</span>
           </div>
           <LookPicker palette={palette} look={look} onChange={setLook} />
           <span className="note">
-            New designs start with these, and each design can change them.
+            Each design can change these.
             {items.some((i) => i.prep) && (
               <>
                 {" "}
@@ -401,7 +444,7 @@ export default function NewProductForm() {
             </div>
           </div>
           <p className="note">
-            Each one becomes a Printify product (saved, not published) with the picked colors, and a Shopify draft at $32, SM–4XL. Full-size mockups are made when you create.
+            Each one becomes a Printify product (saved, not published) and a Shopify draft. Full-size mockups are made when you create.
             {copywriter === false && " Descriptions and tags start blank (no copywriter key)."}
           </p>
 
@@ -444,9 +487,13 @@ export default function NewProductForm() {
 
                   <div className="np-body">
                     <input aria-label="Title" value={it.title} disabled={!editable || running} onChange={(e) => patch(it.key, { title: e.target.value })} />
-                    <span className="np-sub">
-                      {it.title.trim()} Tee · {it.source}
-                    </span>
+                    <div className="np-look-row">
+                      <KindToggle value={it.kind} onChange={(k) => switchKind(it.key, k)} disabled={!editable || running || it.status === "building"} />
+                      <span className="np-sub">
+                        {it.kind === "tee" ? it.title.trim() : `${it.title.trim()} ${SPECS[it.kind].noun}`}
+                        {it.prep ? ` · $${it.prep.price.replace(/\.00$/, "")}, ${SPECS[it.kind].sizes.replace(" to ", "–")}` : ""} · {it.source}
+                      </span>
+                    </div>
                     <span className={`pill ${it.status === "done" ? "ok" : it.status === "failed" ? "bad" : ""}`}>{it.skip ? "Skipped" : LABEL[it.status]}</span>
                     {clash && it.status === "ready" && (
                       <label className="np-check err">
@@ -501,7 +548,7 @@ export default function NewProductForm() {
                       <div className="np-col">
                         <span className="lbl">Colors &amp; background</span>
                         <button className="np-chips" onClick={() => patch(it.key, { showColors: !it.showColors })} disabled={running} aria-expanded={Boolean(it.showColors)}>
-                          {colorsOf(it.look.colors).map((c) => (
+                          {colorsOf(it.look.colors, it.kind).map((c) => (
                             <i key={c.name} className="np-sw sm" style={{ background: c.hex }} title={c.name} />
                           ))}
                           <span>
@@ -514,7 +561,7 @@ export default function NewProductForm() {
                       <div className="np-col">
                         <span className="lbl">Tags</span>
                         <textarea aria-label="Tags" className="np-tags" rows={2} placeholder="Tags, comma separated" value={it.tags} disabled={running} onChange={(e) => patch(it.key, { tags: e.target.value })} />
-                        <span className="np-sub np-lands">Lands in: {landsIn(it.tags, it.prep?.collectionRules || []).join(", ")}</span>
+                        <span className="np-sub np-lands">Lands in: {landsIn(it.tags, it.prep?.collectionRules || [], it.kind).join(", ")}</span>
                         <div className="np-look-row">
                           <button className="np-link" onClick={() => setOpen(open === it.key ? null : it.key)} disabled={running}>
                             {open === it.key ? "Hide copy" : it.copy!.description ? "Edit copy & SEO" : "Add copy"}
@@ -527,7 +574,7 @@ export default function NewProductForm() {
 
                       {it.showColors && (
                         <div className="np-span">
-                          <LookPicker palette={palette} look={it.look} onChange={(l) => setItemLook(it.key, l)} compact />
+                          <LookPicker palette={palettes[it.kind]} look={it.look} onChange={(l) => setItemLook(it.key, l)} compact />
                         </div>
                       )}
                       {open === it.key && (
@@ -570,12 +617,28 @@ function bgLabel(bg: string): string {
   return BACKGROUNDS.find((b) => b.value === bg)?.label || bg;
 }
 
-/** Shirt colors (multi-select, first pick = featured image) and the mockup background. */
+function KindToggle({ value, onChange, disabled }: { value: Kind; onChange: (k: Kind) => void; disabled?: boolean }) {
+  return (
+    <div className="np-seg" role="radiogroup" aria-label="Product type">
+      {KINDS.map((k) => (
+        <button key={k} role="radio" aria-checked={value === k} className={value === k ? "on" : ""} onClick={() => onChange(k)} disabled={disabled}>
+          {SPECS[k].noun}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** Garment colors (multi-select, first pick = featured image) and the mockup background. */
 function LookPicker({ palette, look, onChange, compact }: { palette: Palette | null; look: Look; onChange: (l: Look) => void; compact?: boolean }) {
   const [q, setQ] = useState("");
-  const colors = palette?.colors || [];
+  const [all, setAll] = useState(false);
+  const rank = (n: string) => (FIRST.indexOf(n.toLowerCase()) + 1 || 99);
+  const colors = [...(palette?.colors || [])].sort((a, b) => rank(a.name) - rank(b.name));
   const picked = new Set(look.colors.map((c) => c.toLowerCase()));
-  const shown = q ? colors.filter((c) => c.name.toLowerCase().includes(q.toLowerCase())) : colors;
+  // Collapsed: the first four plus anything already picked. "+N" opens the rest.
+  const shown = all ? (q ? colors.filter((c) => c.name.toLowerCase().includes(q.toLowerCase())) : colors) : colors.filter((c, i) => i < SHOWN || picked.has(c.name.toLowerCase()));
+  const more = colors.length - shown.length;
   const toggle = (name: string) => {
     const on = picked.has(name.toLowerCase());
     const next = on ? look.colors.filter((c) => c.toLowerCase() !== name.toLowerCase()) : [...look.colors, name];
@@ -585,7 +648,7 @@ function LookPicker({ palette, look, onChange, compact }: { palette: Palette | n
   return (
     <div className={`np-picker${compact ? " compact" : ""}`}>
       <div className="np-swatches" role="group" aria-label="Shirt colors">
-        {colors.length > 16 && <input className="np-q" aria-label="Find a color" placeholder="Find" value={q} onChange={(e) => setQ(e.target.value)} />}
+        {all && colors.length > 16 && <input className="np-q" aria-label="Find a color" placeholder="Find" value={q} onChange={(e) => setQ(e.target.value)} />}
         {!palette && <span className="note">Loading…</span>}
         {shown.map((c) => {
           const on = picked.has(c.name.toLowerCase());
@@ -601,6 +664,16 @@ function LookPicker({ palette, look, onChange, compact }: { palette: Palette | n
             />
           );
         })}
+        {!all && more > 0 && (
+          <button className="np-more" onClick={() => setAll(true)} aria-label={`Show ${more} more colors`} title="More colors">
+            +{more}
+          </button>
+        )}
+        {all && colors.length > SHOWN && (
+          <button className="np-more" onClick={() => (setAll(false), setQ(""))} aria-label="Show fewer colors">
+            Less
+          </button>
+        )}
       </div>
       <div className="np-look-row">
         <span className="np-sub np-picked">{look.colors.join(", ")}</span>
@@ -625,20 +698,49 @@ function DrivePicker({ onAdd, queued }: { onAdd: (files: DriveFinal[]) => void; 
   const [q, setQ] = useState("");
   const [hideExisting, setHideExisting] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [updating, setUpdating] = useState(false);
+  const [wantOpen, setWantOpen] = useState(false);
+  const have = useRef(false);
 
-  async function load() {
-    setState("loading");
+  // The list loads in the background when the page opens (and the last one shows at once),
+  // so Browse opens without waiting on Drive.
+  async function fetchList(fresh: boolean) {
+    setUpdating(true);
     setError(null);
     try {
-      const r = await post<{ ready: boolean; files: DriveFinal[]; error?: string }>("/api/drive/list", {});
+      const r = await post<{ ready: boolean; files: DriveFinal[]; error?: string }>("/api/drive/list", { fresh });
       if (!r.ready) return setState("setup");
+      have.current = true;
       setFiles(r.files);
-      setState("open");
+      try {
+        localStorage.setItem(DRIVE_KEY, JSON.stringify(r.files));
+      } catch {}
+      setState((s) => (s === "loading" ? "open" : s));
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
-      setState("error");
+      setState((s) => (s === "loading" || !have.current ? "error" : s));
+    } finally {
+      setUpdating(false);
     }
   }
+  useEffect(() => {
+    queueMicrotask(() => {
+      try {
+        const saved = JSON.parse(localStorage.getItem(DRIVE_KEY) || "null");
+        if (Array.isArray(saved) && saved.length && !have.current) {
+          have.current = true;
+          setFiles(saved);
+        }
+      } catch {}
+      fetchList(false);
+    });
+  }, []);
+  function load() {
+    setWantOpen(true);
+    if (have.current) setState("open");
+    else setState("loading");
+  }
+  const hiddenCount = hideExisting ? files.filter((f) => f.made).length : 0;
 
   const shown = files.filter(
     (f) => (!hideExisting || !f.made) && (!q || `${f.name} ${f.folder}`.toLowerCase().includes(q.toLowerCase())),
@@ -648,17 +750,17 @@ function DrivePicker({ onAdd, queued }: { onAdd: (files: DriveFinal[]) => void; 
     setPicked(new Set());
   };
 
-  if (state !== "open") {
+  if (state !== "open" || !wantOpen) {
     return (
       <section className="panel np-drive">
         <div className="ph">
           <h2>Team Drive</h2>
-          <button className="btn" onClick={load} disabled={state === "loading"}>
-            {state === "loading" ? "Looking in _Creeptee…" : "Browse Final files"}
+          <button className="btn" onClick={load} disabled={state === "loading" && wantOpen}>
+            {state === "loading" && wantOpen ? "Looking in _Creeptee…" : "Browse Final files"}
           </button>
         </div>
         {state === "setup" && <p className="off">The Drive bridge isn&apos;t connected yet. See &ldquo;Drive bridge&rdquo; in the README (one-time, about 3 minutes).</p>}
-        {error && <p className="err">{error}</p>}
+        {error && wantOpen && <p className="err">{error}</p>}
       </section>
     );
   }
@@ -668,7 +770,8 @@ function DrivePicker({ onAdd, queued }: { onAdd: (files: DriveFinal[]) => void; 
       <div className="ph">
         <h2>Team Drive</h2>
         <span className="meta">
-          {files.length} Final file{files.length === 1 ? "" : "s"} in _Creeptee
+          {files.length} Final file{files.length === 1 ? "" : "s"} in _Creeptee{hiddenCount ? ` · ${hiddenCount} already in Shopify hidden` : ""}
+          {updating ? " · updating…" : ""}
         </span>
       </div>
       <div className="controls np-drive-bar">
@@ -706,7 +809,7 @@ function DrivePicker({ onAdd, queued }: { onAdd: (files: DriveFinal[]) => void; 
               ) : exists === "file" ? (
                 <span className="pill ok">Made</span>
               ) : exists === "name" ? (
-                <span className="pill" title="A Shopify product has the same name">In Shopify</span>
+                <span className="pill" title={f.match ? `In Shopify as "${f.match}"` : "A Shopify product has the same name"}>In Shopify</span>
               ) : null}
               <a href={f.url} target="_blank" rel="noreferrer" onClick={(e) => e.stopPropagation()} className="np-link">
                 Open
@@ -715,12 +818,13 @@ function DrivePicker({ onAdd, queued }: { onAdd: (files: DriveFinal[]) => void; 
           );
         })}
       </div>
+      {error && <p className="err">{error}</p>}
       <div className="controls np-actions">
         <button className="btn primary" onClick={add} disabled={!picked.size}>
           Add {picked.size || ""} to batch
         </button>
-        <button className="btn" onClick={load}>
-          Refresh
+        <button className="btn" onClick={() => fetchList(true)} disabled={updating}>
+          {updating ? "Refreshing…" : "Refresh"}
         </button>
       </div>
     </section>

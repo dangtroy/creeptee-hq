@@ -1,5 +1,6 @@
 import { getJson } from "./core";
 import { teeColor, type TeeColor } from "./colors";
+import type { Kind } from "./kinds";
 
 // Write side of Printify for the New Product action. Products are created but NEVER published:
 // publishing would push Printify's own listing and price over the Shopify product.
@@ -42,7 +43,8 @@ export type PrintifyTemplate = {
  * Blueprint, print provider, enabled variants and print placement are copied from an existing CREEPTEE
  * product (PRINTIFY_TEMPLATE_PRODUCT_ID, or the newest product with CREEP- SKUs), so new tees match the catalog.
  */
-export async function printifyTemplate(): Promise<PrintifyTemplate> {
+export async function printifyTemplate(kind: Kind = "tee"): Promise<PrintifyTemplate> {
+  if (kind === "hoodie") return hoodieTemplate();
   const shop = await shopId();
   let product: any;
   if (process.env.PRINTIFY_TEMPLATE_PRODUCT_ID) {
@@ -95,6 +97,44 @@ export async function printifyTemplate(): Promise<PrintifyTemplate> {
   return { shopId: shop, title: product.title, blueprintId: product.blueprint_id, providerId: product.print_provider_id, variants, catalog: all, colors, defaultColor, placement, area };
 }
 
+// Lane Seven Three-Panel Fleece Hoodie (LS14001). There's no CREEPTEE hoodie to copy yet, so the
+// settings come from Printify's catalog. Provider 29 is Monster Digital (US, 11 colors, SM–3XL);
+// PRINTIFY_HOODIE_PROVIDER_ID switches it (39 = SwiftPOD).
+const HOODIE_BLUEPRINT = 439;
+const SIZE_ORDER = ["XS", "SM", "MD", "LG", "XL", "2XL", "3XL", "4XL", "5XL"];
+
+async function hoodieTemplate(): Promise<PrintifyTemplate> {
+  const shop = await shopId();
+  const providerId = Number(process.env.PRINTIFY_HOODIE_PROVIDER_ID || 29);
+  const catalog = await pf(`/catalog/blueprints/${HOODIE_BLUEPRINT}/print_providers/${providerId}/variants.json`);
+  const all: { id: number; color: string; size: string }[] = (catalog.variants || []).map((v: any) => {
+    const raw = String(v.options?.size || "").toUpperCase();
+    return { id: v.id as number, color: String(v.options?.color || "").trim(), size: SIZE_MAP[raw] || raw };
+  });
+  if (!all.length) throw new Error(`Printify: print provider ${providerId} has no variants for the Lane Seven hoodie`);
+  const names = [...new Set(all.map((v) => v.color).filter(Boolean))];
+  const defaultColor = names.find((n) => /^black$/i.test(n)) || names[0];
+  const sizes = SIZE_ORDER.filter((s) => all.some((v) => v.size === s));
+  const variants = sizes.map((size) => {
+    const v = all.find((x) => x.size === size && x.color === defaultColor) || all.find((x) => x.size === size)!;
+    return { id: v.id, size };
+  });
+  const ph = (catalog.variants || [])[0]?.placeholders?.find((p: any) => p.position === "front");
+  return {
+    shopId: shop,
+    title: "Lane Seven Three-Panel Fleece Hoodie (Printify catalog)",
+    blueprintId: HOODIE_BLUEPRINT,
+    providerId,
+    variants,
+    catalog: all,
+    colors: names.map((n) => teeColor(n)),
+    defaultColor,
+    // Full width of the 14" front area, top-aligned like the tee; tall art is shrunk to fit its 9.33" height.
+    placement: { x: 0.5, topFrac: 0, widthFrac: 1, angle: 0 },
+    area: { width: ph?.width || 4200, height: ph?.height || 2799 },
+  };
+}
+
 /**
  * The Printify variants for the chosen colors in the template's sizes (SM–4XL), in color order.
  * A size a color doesn't come in is left out and listed in `missing`.
@@ -131,6 +171,8 @@ export async function createProduct(opts: {
   imageH: number;
   variants: { id: number; color: TeeColor; size: string }[];
   skuFor: (color: TeeColor, size: string) => string;
+  /** Shopify price in dollars, e.g. "32.00". */
+  price: string;
 }): Promise<{ id: string; skuMismatches: string[] }> {
   const { t } = opts;
   if (!opts.variants.length) throw new Error("Printify: none of the chosen colors come in these sizes.");
@@ -141,7 +183,7 @@ export async function createProduct(opts: {
   if (hAt(scale) > maxH) scale = (maxH / hAt(scale)) * scale;
   const y = t.placement.topFrac + hAt(scale) / 2 / t.area.height;
 
-  const variants = opts.variants.map((v) => ({ id: v.id, price: Math.round(Number(process.env.TEE_PRICE || "32") * 100), is_enabled: true }));
+  const variants = opts.variants.map((v) => ({ id: v.id, price: Math.round(Number(opts.price) * 100), is_enabled: true }));
   const skus = new Map(opts.variants.map((v) => [v.id, opts.skuFor(v.color, v.size)]));
   const body = {
     title: opts.title,

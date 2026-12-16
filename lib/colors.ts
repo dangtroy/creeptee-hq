@@ -36,6 +36,14 @@ const KNOWN: Record<string, { hex: string; code: string }> = {
   "flo blue": { hex: "#6c7ec1", code: "FLB" },
   violet: { hex: "#7e7aa4", code: "VLT" },
   orchid: { hex: "#c9b2c8", code: "ORC" },
+  // Lane Seven LS14001 hoodie colors (Black, White, Navy and Red are shared with the tee codes above).
+  "heather grey": { hex: "#a9a9a7", code: "HGY" },
+  "charcoal heather": { hex: "#4b4b4d", code: "CHH" },
+  sandshell: { hex: "#d9cbb3", code: "SSH" },
+  "oatmeal heather": { hex: "#d6cdbd", code: "OTH" },
+  "sports green": { hex: "#1f4d36", code: "SGN" },
+  "royal blue": { hex: "#2a4ea0", code: "RYL" },
+  "pale pink": { hex: "#efc6cf", code: "PPK" },
 };
 
 const norm = (s: string) => s.trim().toLowerCase().replace(/\s+/g, " ");
@@ -66,10 +74,12 @@ export function uniqueCodes(colors: TeeColor[]): TeeColor[] {
   });
 }
 
+const titleCase = (k: string) => k.replace(/\b\w/g, (m) => m.toUpperCase());
+const HOODIE_NAMES = ["black", "white", "heather grey", "charcoal heather", "red", "sandshell", "oatmeal heather", "sports green", "royal blue", "navy", "pale pink"];
+
 /** Fallback list when Printify can't be reached, so the picker still works for previews. */
-export const FALLBACK_COLORS: TeeColor[] = Object.keys(KNOWN).map((k) =>
-  teeColor(k.replace(/\b\w/g, (m) => m.toUpperCase())),
-);
+export const FALLBACK_COLORS: TeeColor[] = Object.keys(KNOWN).filter((k) => !HOODIE_NAMES.includes(k) || ["black", "white", "red", "navy"].includes(k)).map((k) => teeColor(titleCase(k)));
+export const FALLBACK_HOODIE_COLORS: TeeColor[] = HOODIE_NAMES.map((k) => teeColor(titleCase(k)));
 
 /** Mockup background: "art" is the catalog standard (charcoal with the design ghosted behind); otherwise a solid hex. */
 export type Background = "art" | `#${string}`;

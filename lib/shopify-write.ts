@@ -1,26 +1,25 @@
 import type { TeeColor } from "./colors";
+import { bareTitle, SPECS, type Kind } from "./kinds";
 import { gql } from "./shopify";
 
 // Write side of Shopify for the New Product action.
 // Needs Admin API scopes: write_products, write_files, write_inventory, read_locations (plus the existing read scopes).
 
 export const SIZES = ["SM", "MD", "LG", "XL", "2XL", "3XL", "4XL"] as const;
-export const PRICE = process.env.TEE_PRICE || "32.00";
+export const PRICE = SPECS.tee.price();
 
 /** "Things Are Happening Raccoon" → "THINGSAREHAPPENINGRACCOON" (the [DESIGN] SKU segment). */
 export function designKey(title: string): string {
-  return title
-    .replace(/\btee\b\s*$/i, "")
+  return bareTitle(title)
     .normalize("NFKD")
     .replace(/[^A-Za-z0-9]/g, "")
     .toUpperCase();
 }
 
-export const skuFor = (design: string, size: string, colorCode = "BLK") => `CREEP-${design}-TEE-${colorCode}-${size}`;
+export const skuFor = (design: string, size: string, colorCode = "BLK", kind: Kind = "tee") => `CREEP-${design}-${SPECS[kind].skuPart}-${colorCode}-${size}`;
 
-export function handleFor(title: string): string {
-  const base = title.trim().replace(/\s+tee$/i, "");
-  return `${base} tee`
+export function handleFor(title: string, kind: Kind = "tee"): string {
+  return `${bareTitle(title)} ${SPECS[kind].noun}`
     .toLowerCase()
     .normalize("NFKD")
     .replace(/['’]/g, "")
@@ -100,7 +99,35 @@ export type ShopifyTemplate = {
 const COPY_NAMESPACES = ["shopify", "mm-google-shopping"];
 const DEFAULT_COLLECTIONS = ["new arrivals", "t-shirts"];
 
-export async function shopifyTemplate(): Promise<ShopifyTemplate> {
+// Hoodies don't copy the tee's category or its category metafields (neckline, sleeve length...).
+const HOODIE_COLLECTIONS = ["new arrivals", "hoodies", "hoodies & sweatshirts", "sweatshirts & hoodies", "sweatshirts"];
+const HOODIE_WEIGHT = { value: Number(process.env.HOODIE_WEIGHT_LB || "1.2"), unit: "POUNDS" };
+
+async function hoodieCategory(): Promise<string | null> {
+  try {
+    const d = await gql(`query { taxonomy { categories(search: "Hoodies", first: 10) { nodes { id name fullName isLeaf } } } }`, {});
+    const nodes: { id: string; name: string; fullName: string }[] = d.taxonomy.categories.nodes;
+    const hit = nodes.find((n) => /^hoodies$/i.test(n.name) && /clothing tops/i.test(n.fullName)) || nodes.find((n) => /^hoodies$/i.test(n.name));
+    return hit?.id || null;
+  } catch {
+    return null;
+  }
+}
+
+export async function shopifyTemplate(kind: Kind = "tee"): Promise<ShopifyTemplate> {
+  if (kind === "hoodie") {
+    const [t, category] = await Promise.all([shopifyTemplate("tee"), hoodieCategory()]);
+    const d = await gql(`query { collections(first: 100) { nodes { id title ruleSet { appliedDisjunctively } } } }`, {});
+    return {
+      ...t,
+      productType: "Hoodie",
+      category,
+      weight: HOODIE_WEIGHT,
+      // Google Shopping fields like gender and age group carry over; anything category-shaped doesn't.
+      metafields: t.metafields.filter((m) => m.namespace !== "shopify" && !/categor|product_type|custom_label/i.test(m.key)),
+      collections: d.collections.nodes.filter((c: any) => !c.ruleSet && HOODIE_COLLECTIONS.includes(c.title.toLowerCase())),
+    };
+  }
   const d = await gql(
     `query {
       products(first: 1, query: "sku:CREEP-*", sortKey: CREATED_AT, reverse: true) {
@@ -135,7 +162,7 @@ export async function shopifyTemplate(): Promise<ShopifyTemplate> {
 // Only true duplicates count: a product with this exact handle, or a variant SKU for this exact design.
 // The old single search ("handle:… OR sku:CREEP-<DESIGN>-*") matched loosely, so "Choose Darkness"
 // was flagged as a copy of "Always Choose Darkness".
-export async function findClashes(handle: string, design: string): Promise<{ title: string; id: string }[]> {
+export async function findClashes(handle: string, design: string, kind: Kind = "tee"): Promise<{ title: string; id: string }[]> {
   const d: {
     productByIdentifier: { id: string; title: string } | null;
     productVariants: { nodes: { sku: string | null; product: { id: string; title: string } }[] };
@@ -147,10 +174,14 @@ export async function findClashes(handle: string, design: string): Promise<{ tit
     { handle, q: `sku:CREEP-${design}*` },
   );
   const prefix = `CREEP-${design}-`.toUpperCase();
+  // A tee and a hoodie of the same design share the [DESIGN] key, so each only clashes with its own type.
+  // Older tee SKUs may not have the TEE segment, so for tees anything but another type's segment counts.
+  const others = Object.values(SPECS).filter((s) => s.kind !== kind).map((s) => `${prefix}${s.skuPart}-`);
+  const mine = (sku: string) => sku.startsWith(prefix) && (kind === "tee" ? !others.some((o) => sku.startsWith(o)) : sku.startsWith(`${prefix}${SPECS[kind].skuPart}-`));
   const found = new Map<string, { id: string; title: string }>();
   if (d.productByIdentifier) found.set(d.productByIdentifier.id, d.productByIdentifier);
   for (const v of d.productVariants.nodes) {
-    if ((v.sku || "").toUpperCase().startsWith(prefix)) found.set(v.product.id, v.product);
+    if (mine((v.sku || "").toUpperCase())) found.set(v.product.id, v.product);
   }
   return [...found.values()];
 }
@@ -169,6 +200,7 @@ export type NewProduct = {
   colors: { color: TeeColor; mockupResourceUrl: string; sizes: string[] }[];
   mockupAlt: string;
   driveFileId?: string;
+  kind?: Kind;
 };
 
 export async function createDraftProduct(p: NewProduct, t: ShopifyTemplate): Promise<{ id: string; handle: string; note?: string }> {
@@ -231,8 +263,8 @@ async function productSet(p: NewProduct, t: ShopifyTemplate, locationId: string)
           SIZES.filter((size) => c.sizes.includes(size)).map((size) => ({
             optionValues: [...(multi ? [{ optionName: "Color", name: c.color.name }] : []), { optionName: "Size", name: size }],
             ...(multi ? { file: file(c) } : {}),
-            sku: skuFor(p.design, size, c.color.code),
-            price: PRICE,
+            sku: skuFor(p.design, size, c.color.code, p.kind || "tee"),
+            price: SPECS[p.kind || "tee"].price(),
             taxable: true,
             inventoryPolicy: "DENY",
             inventoryItem: {

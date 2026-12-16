@@ -25,6 +25,14 @@ Private dashboard for CREEPTEE: Shopify sales, Meta and TikTok ad performance, a
 
 It refuses to create a second product with the same handle or design SKU unless you tick "Create anyway".
 
+### Generate ads (in New products)
+
+Each design card has **Generate ads** (before or after Create). Pick a style and the shirt color:
+- **Photo styles** (dry grass, concrete patio, weathered deck, beach sand, loose straw, candlelit table): one real-looking 4:5 flat-lay photo from Google's Nano Banana (Gemini API), billed per image to the Google account behind `GEMINI_API_KEY`. The design's mockup, its print file and the real Comfort Colors neck label (`lib/assets/cc1717-neck-label.jpg`) go in as references, and the graphic's colours are spelled out in the prompt. Dark shirts go on pale ground and light shirts on darker ground. On a photo: **9:16 version** (the same photo remade for Stories, one more image), **Check art** (Claude compares the graphic with the print file), **Download**.
+- **Promo layout** (free, no AI): the art large on a deep tone of its own colour, a small glowing shirt bottom-right, and an optional one-line offer. Makes 4:5 and 9:16 at once; the art is placed exactly as is.
+
+Prompt rules live in `lib/ad-scenes.ts` (the approved daylight-realism setup); the layout and references in `lib/ad-art.ts`.
+
 ### Team Drive (in New products)
 
 "Browse Final files" lists every PNG with "Final" in its name inside the shared **_Creeptee** Drive folder, newest first, and hides designs already in Shopify. Ticked files go into the same batch as dropped files. The design's caption doc ("legenda-...") is passed to the copywriter as context.
@@ -53,6 +61,7 @@ See `.env.example` for the full list. A platform with missing variables shows a 
 | Printify | `PRINTIFY_API_TOKEN` | Printify → Account → Connections → Generate token. |
 | Drive (optional) | `DRIVE_BRIDGE_URL`, `DRIVE_BRIDGE_SECRET` | See "Drive bridge" above. |
 | Copywriter (optional) | `ANTHROPIC_API_KEY`, optional `ANTHROPIC_MODEL` (default `claude-haiku-5-5`) | console.anthropic.com → API keys. Without it, New Product starts with blank copy. |
+| Generate ads (optional) | `GEMINI_API_KEY`, optional `GEMINI_IMAGE_MODEL` (default `gemini-3.1-flash-image`), optional `ANTHROPIC_CHECK_MODEL` (default `claude-sonnet-5-5`) | aistudio.google.com → Get API key, with billing on. Set a monthly budget cap in Google Cloud Billing. |
 | TikTok Ads | `TIKTOK_ACCESS_TOKEN`, `TIKTOK_ADVERTISER_IDS` | business-api.tiktok.com → create a developer app with Reporting permission, then authorize your ad accounts. |
 
 ## Run on your computer

@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { BACKGROUNDS, type TeeColor } from "@/lib/colors";
 import { KINDS, SPECS, type Kind } from "@/lib/kinds";
+import AdMaker from "./ads";
 
 type Mockup = { color: TeeColor; preview: string };
 type Palette = { colors: TeeColor[]; defaultColor: string; live: boolean; error?: string };
@@ -76,6 +77,8 @@ type Item = {
   view?: string;
   rebuilding?: boolean;
   showColors?: boolean;
+  /** "Generate ads" panel open. */
+  ads?: boolean;
 };
 
 const MAX_BYTES = 20 * 1024 * 1024;
@@ -515,6 +518,11 @@ export default function NewProductForm() {
                         and delete it before retrying.
                       </p>
                     )}
+                    {it.prep && (it.status === "ready" || it.status === "done") && !running && (
+                      <button className="np-link" onClick={() => patch(it.key, { ads: !it.ads })} aria-expanded={Boolean(it.ads)}>
+                        {it.ads ? "Hide ads" : "Generate ads"}
+                      </button>
+                    )}
                     {it.created && (
                       <div className="controls">
                         <a className="btn" href={it.created.shopify.admin} target="_blank" rel="noreferrer">
@@ -598,6 +606,11 @@ export default function NewProductForm() {
                         </div>
                       )}
                     </>
+                  )}
+                  {it.ads && it.prep && (
+                    <div className="np-span">
+                      <AdMaker artUrl={it.prep.artUrl} title={it.title} kind={it.kind} colors={colorsOf(it.created?.colors || it.look.colors, it.kind)} />
+                    </div>
                   )}
                 </article>
               );
